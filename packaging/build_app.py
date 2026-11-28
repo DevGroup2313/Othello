@@ -126,6 +126,8 @@ def selftest(program: Path, model: list[Path], label: str) -> dict:
     print(json.dumps(data, indent=2))
     if result.returncode != 0 or not data.get("ok"):
         raise SystemExit(f"the self-test of the {label} app failed")
+    OUT.mkdir(parents=True, exist_ok=True)
+    shutil.copy2(report, OUT / f"selftest-{NAMES.get(label, label)}.json")  # published beside the downloads
     return data
 
 
@@ -161,7 +163,7 @@ def package_windows(version: str, model: list[Path]) -> list[Path]:
     installed = place / "Othello.exe"
     if not (installed.exists() and (place / "engine" / "llama-server.exe").exists()):
         raise SystemExit(f"the installer did not put the app and its engine in {place}")
-    selftest(installed, model, "installed")
+    selftest(installed, model, "windows-installed")
     uninstaller = place / "unins000.exe"
     run([uninstaller, "/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART"])
     return [setup, portable]

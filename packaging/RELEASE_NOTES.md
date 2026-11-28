@@ -18,3 +18,5 @@ On a Mac, choose Apple menu, About This Mac: "Chip: Apple M…" means an Apple c
 **First start.** Create the first account (it becomes the admin). Then Othello offers to download its AI models once (about 4 GB). After that, everything works offline. Your data stays in the OthelloData folder in your home folder; updating or removing the app does not touch it.
 
 `SHA256SUMS.txt` lists each file's SHA-256, so you can check a download.
+
+The `selftest-….json` files are the reports of the checks each build ran on GitHub's machines before it was published.

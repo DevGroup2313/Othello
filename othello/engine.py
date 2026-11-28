@@ -102,7 +102,7 @@ CATALOG: dict[str, CatalogModel] = {m.id: m for m in (
         projector="mmproj-Qwen3VL-8B-Instruct-Q8_0.gguf",
         source=f"{HF}/Qwen/Qwen3-VL-8B-Instruct-GGUF", licence="Apache-2.0"),
     CatalogModel(
-        id="qwen3-embedding-0.6b", name="Qwen3-Embedding 0.6B", role="embed", default=True,
+        id="qwen3-embedding-0.6b", name="Qwen3-Embedding 0.6B", role="embed", default=True, context=2048,
         about="Groups articles into events by meaning (embeddings), in over 100 languages.",
         files=(_hf(*_EMB, "Qwen3-Embedding-0.6B-Q8_0.gguf", 639150592,
                    "06507c7b42688469c4e7298b0a1e16deff06caf291cf0a5b278c308249c3e439"),),

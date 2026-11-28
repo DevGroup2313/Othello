@@ -2,23 +2,25 @@
 
 Othello is a workbench for turning news and social media data into story drafts. It collects headlines, reads the documents, pictures and videos you add, finds copies, translates, groups articles that report the same event, ranks social posts and added files against each event, and helps you write a story from sources you have approved. Every step can be done by hand or automatically, and the result is always a draft that a person must check.
 
-Othello runs on your own computer. It works without internet, and it uses the internet only when you choose to fetch news sources or to call a frontier model API (Claude, Gemini or OpenAI). Local models are the default.
+Othello runs on your own computer, as an app for Mac and Windows. It works without internet, and it uses the internet only when you choose to fetch news sources, to download its AI models once, or to call a frontier model API (Claude, Gemini or OpenAI). Its own built-in AI is the default.
 
 ## Contents
 
 1. [What Othello does](#what-othello-does)
-2. [Install and start](#install-and-start)
-3. [Local models with Ollama](#local-models-with-ollama)
-4. [Speaking your angle with Handy](#speaking-your-angle-with-handy)
-5. [Reading files: documents, pictures and videos](#reading-files-documents-pictures-and-videos)
-6. [Frontier model APIs](#frontier-model-apis)
-7. [Working by hand or with AI](#working-by-hand-or-with-ai)
-8. [The record](#the-record)
-9. [Offline mode, backups and your data](#offline-mode-backups-and-your-data)
-10. [Your answers and where they are built](#your-answers-and-where-they-are-built)
-11. [What has been tested](#what-has-been-tested)
-12. [Limits and next steps](#limits-and-next-steps)
-13. [For developers](#for-developers)
+2. [Download the app (Mac and Windows)](#download-the-app-mac-and-windows)
+3. [Built-in AI and its models](#built-in-ai-and-its-models)
+4. [Run from the source code instead](#run-from-the-source-code-instead)
+5. [Local models with Ollama (optional)](#local-models-with-ollama-optional)
+6. [Speaking your angle with Handy](#speaking-your-angle-with-handy)
+7. [Reading files: documents, pictures and videos](#reading-files-documents-pictures-and-videos)
+8. [Frontier model APIs](#frontier-model-apis)
+9. [Working by hand or with AI](#working-by-hand-or-with-ai)
+10. [The record](#the-record)
+11. [Offline mode, backups and your data](#offline-mode-backups-and-your-data)
+12. [Your answers and where they are built](#your-answers-and-where-they-are-built)
+13. [What has been tested](#what-has-been-tested)
+14. [Limits and next steps](#limits-and-next-steps)
+15. [For developers](#for-developers)
 
 ## What Othello does
 
@@ -33,7 +35,45 @@ Othello runs on your own computer. It works without internet, and it uses the in
 
 The Pipeline page shows every stage, its mode, what is waiting for a person, and the progress of a run.
 
-## Install and start
+## Download the app (Mac and Windows)
+
+The apps are built on GitHub from this repository and published on its [Releases page](https://github.com/DevGroup2313/othello/releases). Download the file for your computer:
+
+| Your computer | File |
+|---|---|
+| Mac with an Apple chip (M1 or later) | `Othello-…-mac-apple-chip.dmg` |
+| Mac with an Intel chip | `Othello-…-mac-intel.dmg` |
+| Windows 10 or 11, 64-bit | `Othello-Setup-….exe` (installer) or `Othello-…-windows-portable.zip` |
+
+On a Mac, choose Apple menu, About This Mac: "Chip: Apple M…" means an Apple chip, "Processor: Intel" an Intel one. The Mac apps need macOS 13.3 or later, because the built-in engine needs it.
+
+**Opening it the first time.** These are test builds, not signed by Apple or Microsoft, so each system warns once:
+
+* **Mac:** open the .dmg and drag Othello into Applications. Open it. When macOS says it cannot check the app, open System Settings, Privacy & Security, scroll down and click Open Anyway, then confirm.
+* **Windows:** run the installer. If SmartScreen says "Windows protected your PC", click More info, then Run anyway. It installs for your user only, needs no administrator password, and adds Othello to the Start menu (and, if you leave the box ticked, the desktop). Remove it in Settings, Apps. The window uses Microsoft Edge WebView2, which comes with Windows 11 and updated Windows 10.
+
+**First start.** Othello opens in its own window. Create the first account; it becomes the admin. The Pipeline page then offers to download the AI models once (see the next section). Your data stays in the `OthelloData` folder in your home folder, so updating or removing the app never touches it. To update, install a newer version over the old one.
+
+Each release also lists `SHA256SUMS.txt`, so you can check a download.
+
+## Built-in AI and its models
+
+The app carries llama.cpp's own engine (`llama-server`, release b12832). The models are not inside the app: the first time, press Download now on the Pipeline page (or in Settings, Built-in AI). Othello fetches them once from Hugging Face, checks each file against its fixed SHA-256 fingerprint, and keeps them in `OthelloData/models`. A download that stops carries on where it stopped. After that, everything works offline.
+
+| Model | Used for | Download |
+|---|---|---|
+| Qwen3-VL 4B Instruct (Apache-2.0) | Translation, entity tagging, drafting, describing pictures | 2.95 GB |
+| Qwen3-Embedding 0.6B (Apache-2.0) | Grouping articles into events, in over 100 languages | 0.64 GB |
+| Whisper small, from faster-whisper (MIT) | Writing down speech in videos | 0.49 GB |
+| Qwen3-VL 8B Instruct (optional) | Better translations and drafts; slower | 5.78 GB |
+
+The recommended three come to about 4 GB (decimal gigabytes; the app shows binary units, about 3.8 GB). Settings, Built-in AI shows each model, its size and its status, and can delete one.
+
+Each model runs in its own engine process on this computer, started when first needed. It listens only on 127.0.0.1 and answers only requests carrying a key that is made new each time Othello starts. On a Mac with an Apple chip the engine uses the graphics chip (Metal); on Windows it uses the graphics chip where its Vulkan drivers allow, otherwise the processor.
+
+Memory: on a Linux test computer without a graphics chip, the two engine processes for the recommended models held about 7.7 GB once both had answered (6.3 GB for Qwen3-VL 4B, 1.4 GB for the embedding model). Part of that is the model files mapped into memory, which the system can release when it needs room. Macs and computers that use a graphics chip were not measured and will differ. 16 GB of memory is recommended; the 8B model needs more.
+
+## Run from the source code instead
 
 Othello needs Python 3.11 or newer. On a Mac, check in Terminal with `python3 --version`. If it is older or missing, install Python from [python.org/downloads](https://www.python.org/downloads/).
 
@@ -54,9 +94,11 @@ Othello needs Python 3.11 or newer. On a Mac, check in Terminal with `python3 --
 
 Othello listens on this computer only. Other devices cannot reach it.
 
-## Local models with Ollama
+When run from the source code, Othello has no built-in engine unless you put llama.cpp's `llama-server` (and its library files) in `OthelloData/engine`, or on your PATH. Otherwise use Ollama, below.
 
-Local models are the default for translation, entity tagging, embeddings (event grouping) and drafting. Othello talks to [Ollama](https://ollama.com), which runs models on your computer.
+## Local models with Ollama (optional)
+
+The "Local AI with Ollama" profile uses [Ollama](https://ollama.com) instead of the built-in engine, for translation, entity tagging, embeddings (event grouping), pictures and drafting.
 
 1. Install Ollama from [ollama.com](https://ollama.com) and start it.
 2. Download the models the recommended profile uses:
@@ -141,9 +183,10 @@ A profile decides how each stage runs. Othello ships four read-only presets; cop
 
 | Preset | What it does |
 |---|---|
-| Local AI with review checkpoints | Recommended start. Local models do the routine work, including reading files. A person tags entities. The run pauses after reading files, entities, grouping and social ranking when something needs review. |
+| Local AI with review checkpoints | Recommended start. The built-in AI does the routine work, including reading files. A person tags entities. The run pauses after reading files, entities, grouping and social ranking when something needs review. |
+| Local AI with Ollama | The same, with models you run in Ollama. |
 | Entirely manual | A person does every step: describing pictures, transcribing videos, translating, tagging, grouping, attaching posts and writing. No model is used. |
-| Entirely AI (local models) | Every stage runs automatically without pauses and drafts the five largest events. Drafts still need a person to check them. |
+| Entirely AI (local models) | Every stage runs automatically with the built-in AI, without pauses, and drafts the five largest events. Drafts still need a person to check them. |
 | AI with frontier model APIs | Like the recommended preset, with Claude and OpenAI models. Needs the internet and API keys. |
 
 Each stage has its own mode, so any mix is possible. A checkpoint pauses a run after its stage when something needs a person; the Pipeline page then shows what to review and a Continue button. Work queues for each stage are on the Processing, Events and Stories pages.
@@ -207,17 +250,23 @@ Every decision at every stage is written to an append-only record: who made it, 
 | D12 Keeping files | Only what was read | Text and a fingerprint are kept; uploads are deleted after reading; folder files are never changed. |
 | D13 Text reader | Documents you add, plus headlines, metadata and links; article pages only when asked, off by default | "Fetch article pages" is off in every preset; "When I ask" adds a button per article. |
 | D14 Use in drafts | Short excerpts | About 700 characters per cited file go to the drafting model; the check uses all of the text. |
+| Apps: computers | Mac with an Apple chip, Intel Mac, Windows PC | Three builds, each made and self-tested on GitHub's matching machine. |
+| Apps: local AI | Engine inside, models on first start | llama.cpp's llama-server inside the app; models downloaded once, checked, then offline. |
+| Apps: repository | One repository for both | One set of code and tests; one workflow builds all three. |
+| Apps: signing | Unsigned test builds | Each system warns once before the first opening (see above). |
 
 ## What has been tested
 
-* 112 automated tests cover collection, normalisation, the three readers (PDF, Word, web page and plain text files, pictures with their dates, generated videos with sound, folders, duplicates, uploads being deleted, reading by hand, article pages on request and offline), copies, translation, entities, event grouping, social ranking, independence labels, the tuning tool, stories, excerpts in drafts, the citation check, versions, export, accounts, encrypted keys, backups, the pipeline with checkpoints, and the web API with its security checks.
+* 126 automated tests cover the built-in engine (resumable, fingerprint-checked downloads; engine processes with their per-run key; leftover processes stopped after a crash), the desktop app (saving files, one copy per data folder, the self-test), collection, normalisation, the three readers (PDF, Word, web page and plain text files, pictures with their dates, generated videos with sound, folders, duplicates, uploads being deleted, reading by hand, article pages on request and offline), copies, translation, entities, event grouping, social ranking, independence labels, the tuning tool, stories, excerpts in drafts, the citation check, versions, export, accounts, encrypted keys, backups, the pipeline with checkpoints, and the web API with its security checks.
 * The full interface was driven in a real browser (Chromium): sign-up, imports, a PDF and a picture added, a pipeline run that paused at four checkpoints and continued, the PDF read automatically, the picture described by hand, event review, a story written by hand, checked and exported, and the record verified as intact. The script is in `tests/e2e/ui_smoke.js`.
 * Real speech to text: a 9-second spoken clip (made with espeak-ng) inside an MP4 was read by the reading stage with faster-whisper's "small" model on a 4-core computer without a graphics card, in about 4 seconds, with timestamps. It worked again in offline mode once the model was downloaded, and offline mode with a model that was not downloaded stopped with a clear message. The transcript heard "quay" as "key", a reminder that a person should check transcripts. This test found a fault that was then fixed: faster-whisper 1.2.1 cannot decode sound with PyAV 19, so Othello now decodes the sound itself.
+* The built-in engine with the real models, on a 4-core Linux computer without a graphics chip: Othello's own downloader fetched and checked all three recommended models (4.08 GB in about 3 minutes). llama.cpp's own llama-server (b12832) then translated "Tormenta inunda el puerto de Portsmouth" as "Storm floods the Portsmouth port" (about 5 seconds, including loading), read the words "QUAY STREET" in a test picture, and gave two English flood headlines an embedding similarity of 0.87, a Spanish one 0.79 and an unrelated budget headline 0.36. Whisper small then transcribed a clip offline from the checked download.
+* The packaged app (PyInstaller) was built and self-tested on Linux: its interface, readers, voice detector and bundled engine all worked, and the engine answered with a tiny test model (SmolVLM 256M). The same self-test runs on GitHub's Mac and Windows machines for every build; on Windows it also installs the app, tests the installed copy and removes it.
 * Live RSS feeds (BBC World and The Guardian) were fetched and parsed correctly, including the "unchanged since last fetch" check.
 * A real local model was run through the app: Qwen3 0.6B and bge-small (embeddings) behind llama-cpp-python's OpenAI-compatible server, on a 4-core computer without a graphics card. Translation, automatic entity tagging, grouping with real embeddings (two earthquake reports grouped; a football report about the same city kept apart) and an AI draft (about 30 seconds) all worked. This run found two faults that were then fixed: a broken batch reply from the small model, and embeddings returned per word instead of per headline. Such a small model is only a test; its translations and drafts were weak, which is why the presets use larger models.
 * Each other connector (Ollama, Claude, Gemini, OpenAI) was tested against the request and reply formats in that provider's documentation, using simulated replies.
 
-Not tested here: a live GDELT search (the build environment's network proxy reset the connection; the request follows GDELT's documented format), real Claude, Gemini or OpenAI calls (no keys were used, so picture descriptions by these APIs and OpenAI speech to text were tested with simulated replies only), Ollama itself (including its picture models), real HEIC photos from a phone, and Handy (a desktop app). Please try these on your own computer first.
+Not tested here: a live GDELT search (the build environment's network proxy reset the connection; the request follows GDELT's documented format), real Claude, Gemini or OpenAI calls (no keys were used, so picture descriptions by these APIs and OpenAI speech to text were tested with simulated replies only), Ollama itself (including its picture models), real HEIC photos from a phone, and Handy (a desktop app). The apps' own windows have not been opened on a real Mac or Windows computer (the build machines run the self-test without a window), and the unsigned-app warnings were not seen first hand. Please try these on your own computer first.
 
 ## Limits and next steps
 
@@ -228,7 +277,9 @@ Not tested here: a live GDELT search (the build environment's network proxy rese
 * Numbers written as words ("three hundred") are not matched with figures ("300") by the citation check.
 * Old Word files (.doc), scanned PDFs (without a picture reader pass) and pages behind a paywall are not read.
 * Schedules and automatic backups run only while Othello is open.
-* Ideas for later: topic sections (the event topic field is reserved for them), a corrections log for a future website, and a packaged desktop app.
+* The apps are unsigned test builds. Signing with an Apple Developer account and a Windows certificate would remove the first-start warnings.
+* The Intel Mac app is built on GitHub's `macos-15-intel` machine. GitHub has said it is the last Intel image, supported until about August 2027 (as reported in its changelog; please check GitHub's current documentation).
+* Ideas for later: topic sections (the event topic field is reserved for them), a corrections log for a future website, and signed apps.
 
 ## For developers
 
@@ -244,4 +295,12 @@ python3 -m venv .venv
 .venv/bin/python -m pytest -q
 ```
 
-Layout: `othello/collectors` (RSS, GDELT, imports), `othello/readers` and `othello/reading.py` (text, picture and video readers), `othello/processing` (copies, translation, entities), `othello/clustering.py`, `othello/social_rank.py`, `othello/stories.py`, `othello/pipeline.py`, `othello/jobs.py`, `othello/models` (connectors, keys, prices), `othello/web` (API and the HTML interface), `othello/migrations` (database schema), `tests`.
+To build the app for the computer you are on (macOS, Windows or Linux), with `pyinstaller==6.22.3` and `pywebview==6.2.1` installed:
+
+```bash
+python packaging/build_app.py --platform macos-arm64
+```
+
+The platform is one of `macos-arm64`, `macos-x64`, `windows-x64` or `linux-x64`; Windows also needs Inno Setup 6. The result lands in `out/`. GitHub does the same in `.github/workflows/build-apps.yml` for every push, and publishes a release for every tag such as `v0.2.0`.
+
+Layout: `othello/desktop.py` (the app window and self-test), `othello/engine.py` (built-in engine and model downloads), `packaging` (build recipe, engine pins, installer), `othello/collectors` (RSS, GDELT, imports), `othello/readers` and `othello/reading.py` (text, picture and video readers), `othello/processing` (copies, translation, entities), `othello/clustering.py`, `othello/social_rank.py`, `othello/stories.py`, `othello/pipeline.py`, `othello/jobs.py`, `othello/models` (connectors, keys, prices), `othello/web` (API and the HTML interface), `othello/migrations` (database schema), `tests`.
