@@ -49,15 +49,15 @@ def build_provider(conn: sqlite3.Connection, name: str) -> Provider:
     if name == "openai_compat":
         if not connections.get("openai_compat_url"):
             raise ModelBlocked("No address is set for the OpenAI-compatible server. Add it in Settings.")
-        return OpenAICompatProvider(connections["openai_compat_url"], api_key=get_api_key("openai_compat"),
+        return OpenAICompatProvider(connections["openai_compat_url"], api_key=get_api_key("openai_compat", conn),
                                     offline=offline)
     if name == "openai":
-        return OpenAICompatProvider("https://api.openai.com/v1", api_key=get_api_key("openai"),
+        return OpenAICompatProvider("https://api.openai.com/v1", api_key=get_api_key("openai", conn),
                                     offline=offline, name="openai")
     if name == "anthropic":
-        return AnthropicProvider(api_key=get_api_key("anthropic"), offline=offline)
+        return AnthropicProvider(api_key=get_api_key("anthropic", conn), offline=offline)
     if name == "gemini":
-        return GeminiProvider(api_key=get_api_key("gemini"), offline=offline)
+        return GeminiProvider(api_key=get_api_key("gemini", conn), offline=offline)
     raise ModelBlocked("No model is chosen for this step. Choose one in your profile, or do the step by hand.")
 
 
@@ -195,7 +195,7 @@ def provider_status(conn: sqlite3.Connection) -> dict:
     from .keys import key_status
 
     offline = is_offline(conn)
-    keys = key_status()
+    keys = key_status(conn)
     status = {}
     for name in ("ollama", "openai_compat"):
         try:
@@ -213,7 +213,7 @@ def provider_status(conn: sqlite3.Connection) -> dict:
         if offline:
             reason = "Offline mode is on."
         elif not configured:
-            reason = f"No API key. Set {keys[name]['variables'][0]} in the .env file."
+            reason = "No API key. An admin can add one in Settings."
         status[name] = {"available": configured and not offline, "error": reason,
                         "models": MODEL_SUGGESTIONS[name]["chat"] + MODEL_SUGGESTIONS[name]["embed"]}
     return status

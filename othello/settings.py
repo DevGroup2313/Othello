@@ -41,8 +41,8 @@ DEFAULT_APP_SETTINGS: dict[str, Any] = {
         "openai_compat_url": "http://127.0.0.1:8080/v1",
     },
     "rss_feed_limit": 10,
-    # Plan item M8. A cap of 0 means no cap; spending is still tracked.
-    "spending": {"monthly_cap_usd": 0.0, "block_at_cap": True, "prices": {}},
+    # Plan item M8 (answer: track and cap). The cap starts at $10 a month; 0 means no cap.
+    "spending": {"monthly_cap_usd": 10.0, "block_at_cap": True, "prices": {}},
 }
 
 
@@ -110,7 +110,7 @@ def _validate_app_setting(key: str, value: Any) -> Any:
             if "/" not in str(model_key) or not isinstance(pair, (list, tuple)) or len(pair) != 2:
                 raise ValueError("prices must look like {'provider/model': [input, output]} in $ per 1M tokens")
             prices[str(model_key)] = [max(0.0, float(pair[0])), max(0.0, float(pair[1]))]
-        return {"monthly_cap_usd": max(0.0, float(v.get("monthly_cap_usd") or 0)),
+        return {"monthly_cap_usd": max(0.0, float(v.get("monthly_cap_usd") if v.get("monthly_cap_usd") is not None else 10.0)),
                 "block_at_cap": bool(v.get("block_at_cap", True)), "prices": prices}
     raise KeyError(key)
 

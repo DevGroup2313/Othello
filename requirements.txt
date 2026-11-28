@@ -5,3 +5,4 @@ feedparser==6.0.14
 httpx==0.29.0
 numpy==2.5.5
 anthropic==2.14.0
+cryptography==50.0.2
