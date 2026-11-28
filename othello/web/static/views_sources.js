@@ -1,7 +1,7 @@
 // Sources: RSS feeds, GDELT searches, imports, outlets (owner groups) and schedules.
 import {
   api, attempt, badge, button, card, cardWithActions, clear, confirmAction, downloadText, el, field, fmtTime,
-  notice, pageHead, readFileText, safeLink, select, state, table, toIsoFromLocal, fill,
+  notice, pageHead, readFileText, readableTypes, safeLink, select, state, table, toIsoFromLocal, fill, uploadFile,
 } from './lib.js';
 
 const TIMESPANS = [['15min', 'Last 15 minutes'], ['1h', 'Last hour'], ['6h', 'Last 6 hours'], ['12h', 'Last 12 hours'],
@@ -29,6 +29,7 @@ export async function sourcesView(main) {
       state.me.offline ? notice('warn', 'Offline mode is on, so feeds and searches are not fetched. Imports still work.') : null,
       feedsCard(rss, settings.app.rss_feed_limit, render),
       gdeltCard(gdelt, render),
+      filesCard(),
       el('div', { class: 'grid grid-2' }, importArticlesCard(render), importSocialCard(render)),
       outletsCard(outlets, render),
       schedulesCard(schedules, render),
@@ -117,6 +118,67 @@ function gdeltCard(gdelt, render) {
       { title: '', render: (s) => el('div', { class: 'actions' }, s.enabled ? runButton(s) : badge('Off'), toggleButton(s, render), deleteButton(s, render)) },
     ], gdelt, { empty: 'No GDELT searches yet.' }),
     el('h3', { style: 'margin-top:1rem' }, 'Add a search'), add);
+}
+
+const READER_LABELS = { text: 'Documents', picture: 'Pictures', video: 'Videos and audio' };
+
+function readNowButton() {
+  return button('Read them now', () => attempt(() => api('POST', '/jobs', { kind: 'stage', stage: 'reading' }),
+    'Reading has started. Progress shows on the Pipeline page.'), { small: true, kind: 'primary' });
+}
+
+function filesCard() {
+  const types = readableTypes();
+  const all = Object.values(types).flat();
+  const input = el('input', { type: 'file', multiple: true, accept: all.map((t) => `.${t}`).join(','), 'aria-label': 'Files to add' });
+  const out = el('div', { class: 'stack' });
+  const add = button('Add these files', async () => {
+    const files = [...(input.files || [])];
+    if (!files.length) { fill(out, notice('warn', 'Choose one or more files first.')); return; }
+    let added = 0; let known = 0;
+    const problems = [];
+    for (const [index, file] of files.entries()) {
+      fill(out, notice('info', `Adding ${index + 1} of ${files.length}: ${file.name}`));
+      try {
+        const result = await uploadFile(file);
+        if (result.duplicate) known += 1; else added += 1;
+      } catch (err) {
+        problems.push(`${file.name}: ${err.message}`);
+      }
+    }
+    input.value = '';
+    fill(out, notice(problems.length ? 'warn' : 'ok', `${added} added, ${known} already added, ${problems.length} not added.`,
+      problems.length ? el('ul', { class: 'small' }, problems.slice(0, 20).map((p) => el('li', {}, p))) : null),
+    added ? el('div', { class: 'actions' }, readNowButton(), el('a', { class: 'button small', href: '#/items?view=files' }, 'See files and readers')) : null);
+  }, { kind: 'primary' });
+
+  const folder = el('input', { placeholder: 'for example /Users/me/Documents/flood-evidence', style: 'min-width:20rem;flex:1 1 20rem', 'aria-label': 'Folder on this computer' });
+  const deep = el('input', { type: 'checkbox', checked: true });
+  const folderOut = el('div', { class: 'stack' });
+  const addFolder = button('Add this folder', async () => {
+    if (!folder.value.trim()) { fill(folderOut, notice('warn', 'Type the folder’s full path first.')); return; }
+    const r = await attempt(() => api('POST', '/files/folder', { path: folder.value.trim(), recursive: deep.checked }));
+    if (!r) return;
+    fill(folderOut, notice(r.errors.length || r.stopped_early ? 'warn' : 'ok',
+      `${r.found} readable files found: ${r.added} added, ${r.already_added} already added, ${r.errors.length} not added.`,
+      r.stopped_early ? ' The folder is very large, so Othello stopped early; add smaller folders.' : '',
+      r.errors.length ? el('ul', { class: 'small' }, r.errors.slice(0, 20).map((e) => el('li', {}, e))) : null),
+    r.added ? el('div', { class: 'actions' }, readNowButton()) : null);
+  });
+
+  return card('Add files: documents, pictures and videos',
+    el('p', { class: 'small muted' }, 'Add files from this computer for the readers in Stage 2. Othello keeps only what was read and a ',
+      'fingerprint of each file. Uploaded files are deleted once they have been read; files in a folder you add are read where they are ',
+      'and never changed. Nothing is downloaded from social media platforms.'),
+    all.length ? el('p', { class: 'small' }, 'Your profile reads: ', Object.entries(types).map(([key, list]) => `${READER_LABELS[key]} (${list.join(', ')})`).join(' · '), '. ',
+      el('a', { href: `#/profiles/${state.me.profile.id}` }, 'Change the file types'))
+      : notice('warn', 'Every reader is turned off in your profile, so no files can be added. Turn readers on in Settings.'),
+    el('div', { class: 'grid grid-2' },
+      el('div', { class: 'stack' }, el('h3', {}, 'Upload files'), input, el('div', { class: 'actions' }, add), out),
+      el('div', { class: 'stack' }, el('h3', {}, 'Or read a folder in place'),
+        el('div', { class: 'form-row' }, folder), el('label', { class: 'inline' }, deep, 'Include folders inside it'),
+        el('div', { class: 'actions' }, addFolder),
+        el('p', { class: 'small muted' }, 'Hidden files are left out. At most 1000 files are added at a time.'), folderOut)));
 }
 
 function importResult(result) {

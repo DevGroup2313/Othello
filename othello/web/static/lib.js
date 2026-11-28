@@ -72,6 +72,37 @@ export async function api(method, path, body) {
   return data;
 }
 
+// Send one file as the request body. The server streams it to its inbox, reads it later and then deletes it.
+export async function uploadFile(file, itemId) {
+  const qs = new URLSearchParams({ name: file.name });
+  if (itemId) qs.set('item_id', itemId);
+  let response;
+  try {
+    response = await fetch(`/api/files?${qs}`, { method: 'POST', credentials: 'same-origin', body: file,
+      headers: { 'X-CSRF-Token': state.csrf || '', 'Content-Type': 'application/octet-stream' } });
+  } catch (err) {
+    throw new ApiError(0, 'Othello is not answering. Is it still running?');
+  }
+  if (response.status === 401) window.dispatchEvent(new CustomEvent('othello:signed-out'));
+  const data = await response.json().catch(() => ({}));
+  if (!response.ok) throw new ApiError(response.status, (data && typeof data.detail === 'string' && data.detail) || `Upload failed (${response.status})`);
+  return data;
+}
+
+// File types the active profile reads, as {reader: [extensions]}.
+export function readableTypes() {
+  const readers = (state.me && state.me.profile.settings.readers) || {};
+  return Object.fromEntries(Object.entries(readers).filter(([, r]) => r.enabled).map(([key, r]) => [key, r.types]));
+}
+
+export function fmtBytes(n) {
+  if (!n && n !== 0) return '';
+  if (n < 1024) return `${n} B`;
+  if (n < 1024 * 1024) return `${(n / 1024).toFixed(0)} KB`;
+  if (n < 1024 ** 3) return `${(n / 1024 / 1024).toFixed(1)} MB`;
+  return `${(n / 1024 ** 3).toFixed(2)} GB`;
+}
+
 export function toast(message, kind = 'info', ms = 5000) {
   const box = document.getElementById('toasts');
   const item = el('div', { class: `toast ${kind}`, role: kind === 'error' ? 'alert' : 'status' }, message);

@@ -20,11 +20,14 @@ from .processing import Progress, ShouldStop, never_stop, no_progress
 from .processing.dedup import detect_near_duplicates
 from .processing.entities import run_entities
 from .processing.translate import run_translation
+from .reading import overview as reading_overview
+from .reading import run_reading
 from .social_rank import run_social_ranking
 from .stories import auto_draft_events
 
 STAGES = [
     {"key": "collection", "name": "Collect", "plan": "Stage 1"},
+    {"key": "reading", "name": "Read files", "plan": "Stage 2"},
     {"key": "dedup", "name": "Find copies", "plan": "Stage 2"},
     {"key": "translation", "name": "Translate", "plan": "Stage 2"},
     {"key": "entities", "name": "Tag entities", "plan": "Stage 2"},
@@ -51,6 +54,13 @@ def run_stage(conn: sqlite3.Connection, key: str, *, profile: dict, user: dict |
         errors = f", {len(result['errors'])} source error(s)" if result["errors"] else ""
         return {**result, "review_needed": result["new"],
                 "summary": f"{result['new']} new of {result['fetched']} fetched from {result['sources']} source(s){errors}."}
+    if key == "reading":
+        result = run_reading(conn, profile=profile, user=user, progress=progress, should_stop=should_stop,
+                             factory=factory)
+        review = result["waiting_for_person"] + result["failed"] + (result["read"] if modes["reading"] == "auto" else 0)
+        return {**result, "review_needed": review,
+                "summary": f"{result['read']} file(s) read, {result['waiting_for_person']} waiting for a person to "
+                           f"describe or transcribe, {result['failed']} could not be read." + _errors(result)}
     if key == "dedup":
         result = detect_near_duplicates(conn, profile=profile, user=user, progress=progress)
         waiting = scalar(conn, "SELECT COUNT(*) FROM items WHERE near_dup_status = 'suggested'")
@@ -117,6 +127,7 @@ def stage_overview(conn: sqlite3.Connection, profile: dict) -> list[dict]:
             "last_run": one(conn, "SELECT id, status, started_at, finished_at, stats_json FROM runs"
                                   " WHERE kind = 'collect' ORDER BY id DESC LIMIT 1"),
         },
+        "reading": reading_overview(conn),
         "dedup": {
             "unchecked": scalar(conn, "SELECT COUNT(*) FROM items WHERE near_dup_status = 'pending'"),
             "suggestions": scalar(conn, "SELECT COUNT(*) FROM items WHERE near_dup_status = 'suggested'"),

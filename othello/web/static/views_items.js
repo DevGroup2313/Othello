@@ -1,11 +1,12 @@
-// Processing: the by-hand work queues for Stage 2 (translation, entities, copies)
-// and corrections to social posts (transcript, private person flag).
+// Processing: the by-hand work queues for Stage 2 (files and readers, translation,
+// entities, copies) and corrections to social posts (transcript, private person flag).
 import {
-  api, attempt, badge, button, card, clear, el, field, fmtTimeApprox, notice, pageHead, safeLink, select, state, table, fill,
+  api, append, attempt, badge, button, card, clear, confirmAction, el, field, fmtBytes, fmtTime, fmtTimeApprox, modal, notice, pageHead,
+  readableTypes, safeLink, select, state, table, fill, toast, uploadFile,
 } from './lib.js';
 
 const VIEWS = [
-  ['', 'All items'], ['needs_translation', 'Needs translation'], ['needs_entities', 'Needs entities'],
+  ['', 'All items'], ['files', 'Files and readers'], ['needs_translation', 'Needs translation'], ['needs_entities', 'Needs entities'],
   ['duplicate_suggestions', 'Copies to confirm'], ['unassigned', 'Not in an event'], ['social', 'Social posts'],
   ['private_accounts', 'Private accounts'],
 ];
@@ -23,10 +24,11 @@ export async function itemsView(main, params) {
 
   async function render() {
     fill(container, 
-      pageHead('Processing', 'Stage 2: copies, translation and entities. Work through any queue by hand, or let the profile do it automatically.',
+      pageHead('Processing', 'Stage 2: reading files, copies, translation and entities. Work through any queue by hand, or let the profile do it automatically.',
         toolButtons(view, render)),
       tabs);
     if (view === 'duplicate_suggestions') { container.append(await duplicatesPanel(render)); return; }
+    if (view === 'files') { container.append(await filesPanel(params, render)); return; }
     const search = el('input', { type: 'search', placeholder: 'Search headlines, captions, accounts', value: query });
     search.addEventListener('change', () => { query = search.value; offset = 0; render(); });
     const apiView = view === 'social' ? '' : view;
@@ -68,6 +70,11 @@ function toolButtons(view, render) {
       'Entity tagging started. It uses the model only if the profile sets entities to automatic.')));
     out.push(button('Retry failed', async () => { const r = await attempt(() => api('POST', '/entities/retry')); if (r) { render(); } }));
   }
+  if (view === 'files') {
+    out.push(button('Read waiting files now', () => attempt(() => api('POST', '/jobs', { kind: 'stage', stage: 'reading' }),
+      'Reading has started. Progress shows on the Pipeline page.'), { kind: 'primary' }));
+    out.push(el('a', { class: 'button', href: '#/sources' }, 'Add files'));
+  }
   if (view === 'duplicate_suggestions') {
     out.push(button('Check for copies now', () => attempt(() => api('POST', '/jobs', { kind: 'stage', stage: 'dedup' }), 'Started.')));
   }
@@ -75,7 +82,10 @@ function toolButtons(view, render) {
 }
 
 function statusBadges(item) {
-  const out = [badge(item.kind === 'social' ? (item.platform || 'post') : 'article', item.kind === 'social' ? 'purple' : '')];
+  const kindBadge = { social: [item.platform || 'post', 'purple'], document: ['added file', 'info'] }[item.kind] || ['article', ''];
+  const out = [badge(kindBadge[0], kindBadge[1])];
+  if (item.readings_done) out.push(badge(`${item.readings_done} file${item.readings_done === 1 ? '' : 's'} read`, 'ok'));
+  if (item.readings_open) out.push(badge(`${item.readings_open} file${item.readings_open === 1 ? '' : 's'} to read`, 'warn'));
   const t = item.translation_status;
   if (t === 'done') out.push(badge('translated', 'ok'));
   else if (t === 'pending') out.push(badge('translation waiting', 'warn'));
@@ -99,7 +109,163 @@ function itemCard(item, view, render) {
     detail);
   detail.append(translationEditor(item, render), entityEditor(item, render));
   if (item.kind === 'social') detail.append(socialEditor(item, render));
+  append(detail, fileActions(item, render));
   return wrap;
+}
+
+// Files for one item: attach a file (for example the video of a social post), read the article page when the
+// profile allows it, and see what was read.
+function fileActions(item, render) {
+  const types = Object.values(readableTypes()).flat();
+  const picker = el('input', { type: 'file', class: 'hidden', accept: types.map((t) => `.${t}`).join(','), 'aria-label': `File for item ${item.id}` });
+  picker.addEventListener('change', async () => {
+    const file = picker.files && picker.files[0];
+    if (!file) return;
+    const result = await attempt(() => uploadFile(file, item.id));
+    picker.value = '';
+    if (result) {
+      toast(result.duplicate ? 'That file was already added to this item.' : 'File added. It is read when the reading stage runs.', 'ok');
+      render();
+    }
+  });
+  const out = [];
+  if (types.length) {
+    out.push(button(item.kind === 'social' ? 'Add the video or picture' : 'Add a file for this item', () => picker.click(), { small: true }), picker);
+  }
+  const pages = state.me.profile.settings.readers.text;
+  if (item.kind === 'article' && pages.enabled && pages.article_pages === 'on_request' && !state.me.offline) {
+    out.push(button('Read the full article', async () => {
+      const r = await attempt(() => api('POST', `/items/${item.id}/read-article`));
+      if (r) { toast(r.status === 'done' ? `Read ${r.text.length} characters from the page.` : (r.error || 'The page could not be read.'), r.status === 'done' ? 'ok' : 'error'); render(); }
+    }, { small: true, title: 'Fetches this one page from the internet and keeps only its text.' }));
+  }
+  if (item.readings_done || item.readings_open) {
+    out.push(el('a', { class: 'button small', href: `#/items?view=files&item=${item.id}` }, 'See what was read'));
+  }
+  return out.length ? el('div', { class: 'actions' }, out) : null;
+}
+
+const READER_BADGES = { text: ['document', ''], picture: ['picture', 'info'], video: ['video or audio', 'purple'] };
+const READING_STATUS = {
+  pending: ['not read yet', ''], waiting: ['waiting for a person', 'warn'], done: ['read', 'ok'], failed: ['could not be read', 'danger'],
+  skipped: ['removed', ''],
+};
+const FILE_FILTERS = [['', 'All files'], ['waiting', 'Waiting for a person'], ['failed', 'Could not be read'], ['pending', 'Not read yet'],
+  ['done', 'Read']];
+const AUDIO_ONLY = ['mp3', 'm4a', 'wav', 'ogg', 'flac'];
+
+async function filesPanel(params, render) {
+  const status = params.get('status') || '';
+  const itemId = params.get('item') || '';
+  const qs = new URLSearchParams({ limit: 100 });
+  if (status) qs.set('status', status);
+  if (itemId) qs.set('item_id', itemId);
+  const data = await api('GET', `/readings?${qs}`);
+  const base = `#/items?view=files${itemId ? `&item=${itemId}` : ''}`;
+  const filters = el('div', { class: 'chips' }, FILE_FILTERS.map(([key, label]) =>
+    el('a', { class: `chip${key === status ? ' active' : ''}`, href: `${base}${key ? `&status=${key}` : ''}` }, label)));
+  const list = data.readings.length ? el('div', { class: 'stack' }, data.readings.map((r) => readingCard(r, render)))
+    : notice('ok', status || itemId ? 'No files match.' : 'No files yet. ', status || itemId ? null : el('a', { href: '#/sources' }, 'Add files on the Sources page.'));
+  return el('div', { class: 'stack' },
+    el('p', { class: 'small muted' }, 'The readers turn added files into text. Documents are read directly, pictures are described by the ',
+      'picture model, and videos are transcribed by the speech model. Check or correct what was read here: the text is used to match ',
+      'files to events, and short excerpts go to the drafting model. Only the text is kept, never the file.'),
+    filters,
+    itemId ? el('p', { class: 'small' }, `Showing the files of item #${itemId}. `, el('a', { href: '#/items?view=files' }, 'Show all files')) : null,
+    list,
+    data.total > data.readings.length ? el('p', { class: 'small muted' }, `Showing ${data.readings.length} of ${data.total}.`) : null);
+}
+
+function clock(seconds) {
+  const s = Math.round(seconds || 0);
+  const h = Math.floor(s / 3600);
+  const m = Math.floor((s % 3600) / 60);
+  const rest = String(s % 60).padStart(2, '0');
+  return h ? `${h}:${String(m).padStart(2, '0')}:${rest}` : `${m}:${rest}`;
+}
+
+function readingFacts(r) {
+  const d = r.details || {};
+  const out = [];
+  if (d.width && d.height) out.push(`${d.width} × ${d.height}`);
+  if (d.taken_at) out.push(`taken ${fmtTime(d.taken_at)}`);
+  if (d.duration_seconds) out.push(clock(d.duration_seconds));
+  if (d.has_audio === false) out.push('no sound');
+  if (d.pages) out.push(`${d.pages} page${d.pages === 1 ? '' : 's'}`);
+  if (d.frames_described) out.push(`${d.frames_described} frames described`);
+  return out;
+}
+
+function preview(r) {
+  if (!r.file_kept || !['picture', 'video'].includes(r.reader)) return null;
+  const src = `/api/readings/${r.id}/preview`;
+  if (r.reader === 'picture') return el('div', { class: 'preview' }, el('img', { src, alt: `The picture ${r.file_name || ''}`, loading: 'lazy' }));
+  const tag = AUDIO_ONLY.includes(r.file_ext) ? 'audio' : 'video';
+  return el('div', { class: 'preview' }, el(tag, { src, controls: true, preload: 'metadata' }));
+}
+
+function waitingMessage(r) {
+  if (r.reader === 'picture') return 'Look at the picture and describe what it shows. Copy any text you can read in it exactly. Do not identify people from how they look, and do not guess what cannot be seen.';
+  if (r.reader === 'video') return 'Play the file, then type what is said (and, if it helps, what it shows).';
+  return 'Type the text of this file.';
+}
+
+function readingCard(r, render) {
+  const [readerLabel, readerKind] = READER_BADGES[r.reader] || [r.reader, ''];
+  const [statusLabel, statusKind] = READING_STATUS[r.status] || [r.status, ''];
+  const meta = [`#${r.id}`, r.file_name || '', r.file_size ? fmtBytes(r.file_size) : '', ...readingFacts(r),
+    r.read_at ? `read ${fmtTime(r.read_at)}` : ''].filter(Boolean).join(' · ');
+  const body = el('div', { class: 'stack' });
+  if (r.error) append(body, notice('danger', r.error));
+  if (r.details && r.details.note) append(body, notice('warn', r.details.note));
+  if (r.status === 'waiting' || r.status === 'failed') {
+    const text = el('textarea', { rows: 5, placeholder: r.reader === 'video' ? 'What is said in the video' : 'Description or text' });
+    append(body, [r.status === 'waiting' ? notice('warn', waitingMessage(r)) : null,
+      field(r.reader === 'video' ? 'Transcript' : r.reader === 'picture' ? 'Description' : 'Text', text,
+        'Handy or any other speech-to-text tool can type into this box.'),
+      el('div', { class: 'actions' }, button('Save', async () => {
+        if (await attempt(() => api('PUT', `/readings/${r.id}`, { text: text.value }), 'Saved. It is now used for matching and drafting.')) render();
+      }, { kind: 'primary', small: true }))]);
+  } else if (r.status === 'done') {
+    append(body, [el('div', { class: 'read-text' }, r.excerpt || ''),
+      el('p', { class: 'small muted' }, `Read by: ${r.method || 'unknown'}`,
+        r.characters > (r.excerpt || '').length ? ` · showing the first ${(r.excerpt || '').length} of ${r.characters} characters` : '')]);
+  } else if (r.status === 'pending') {
+    append(body, el('p', { class: 'small muted' }, 'Waiting for the reading stage. Press “Read waiting files now”, or run the pipeline.'));
+  }
+  const actions = [];
+  if (r.status === 'done') actions.push(button('Correct the text', () => correctText(r, render), { small: true }));
+  if (r.status !== 'pending' && r.origin !== 'article_page' && r.file_kept) {
+    actions.push(button(r.status === 'done' ? 'Read again' : 'Try again', async () => {
+      if (r.status === 'done' && !(await confirmAction('Read this file again? The current text, including any corrections, is replaced.', 'Read again'))) return;
+      if (await attempt(() => api('POST', `/readings/${r.id}/retry`), 'It will be read when the reading stage runs next.')) render();
+    }, { small: true }));
+  }
+  actions.push(button('Remove', async () => {
+    const what = r.origin === 'folder' ? 'The file in your folder is left alone.' : r.origin === 'upload' ? 'An uploaded file that is still waiting is deleted.' : '';
+    if (!(await confirmAction(`Remove “${r.file_name || r.item_headline}” from the readers? What was read is no longer used. ${what}`, 'Remove'))) return;
+    if (await attempt(() => api('DELETE', `/readings/${r.id}`), 'Removed.')) render();
+  }, { small: true, kind: 'danger' }));
+  const view = preview(r);
+  return el('article', { class: 'card' },
+    el('div', { class: 'chips' }, badge(readerLabel, readerKind), badge(statusLabel, statusKind),
+      r.origin === 'article_page' ? badge('article page', 'info') : r.origin === 'folder' ? badge('read in place') : null,
+      el('span', { class: 'small muted', style: 'margin-left:.4rem' }, meta)),
+    el('p', { class: 'small', style: 'margin:.3rem 0' }, r.item_kind === 'document' ? 'Added file: ' : `For the ${r.item_kind === 'social' ? 'post' : 'article'}: `,
+      el('strong', {}, r.item_headline || '')),
+    el('div', { class: `reading${view ? '' : ' no-preview'}` }, view, body),
+    el('div', { class: 'actions' }, actions));
+}
+
+async function correctText(r, render) {
+  const full = await attempt(() => api('GET', `/readings/${r.id}`));
+  if (!full) return;
+  const text = el('textarea', { rows: 14, value: full.text || '', class: 'editor' });
+  modal(`Correct what was read from ${r.file_name || 'this file'}`, el('div', { class: 'stack' },
+    el('p', { class: 'small muted' }, 'Your corrected text replaces what the reader produced. The change is kept in the record.'), text), [
+    { text: 'Cancel', onClick: () => true },
+    { text: 'Save', kind: 'primary', onClick: async () => Boolean(await attempt(() => api('PUT', `/readings/${r.id}`, { text: text.value }), 'Saved.')) && (render(), true) },
+  ]);
 }
 
 function translationEditor(item, render) {

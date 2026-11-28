@@ -65,7 +65,9 @@ def entity_norm(name: str) -> str:
 
 
 def matching_text(item: dict) -> str:
-    return item.get("headline_translated") or item.get("headline") or ""
+    base = item.get("headline_translated") or item.get("headline") or ""
+    extra = (item.get("read_excerpt") or "").strip()
+    return f"{base}. {extra}" if extra else base
 
 
 def _upsert_entity(conn: sqlite3.Connection, name: str, etype: str) -> int:
@@ -148,8 +150,10 @@ def run_entities(conn: sqlite3.Connection, *, profile: dict, user: dict | None =
                  factory: Callable | None = None) -> dict:
     settings = profile["settings"]
     mode = settings["modes"]["entities"]
-    pending = all_rows(conn, "SELECT id, headline, headline_translated FROM items"
-                             " WHERE entities_status = 'pending' AND (near_dup_status != 'duplicate')"
+    pending = all_rows(conn, "SELECT id, headline, headline_translated,"
+                             " (SELECT substr(r.text, 1, 500) FROM readings r WHERE r.item_id = items.id"
+                             "  AND r.status = 'done' AND items.kind = 'document' ORDER BY r.id LIMIT 1) AS read_excerpt"
+                             " FROM items WHERE entities_status = 'pending' AND (near_dup_status != 'duplicate')"
                              " ORDER BY id")
     stats = {"tagged": 0, "entities_added": 0, "failed": 0, "waiting_for_person": 0, "errors": [], "mode": mode}
     stats.update(_copy_from_originals(conn))

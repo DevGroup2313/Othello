@@ -7,6 +7,8 @@ import {
 
 const MODE_HELP = {
   collection: { auto: 'Fetch the profile’s sources when the pipeline runs.', manual: 'Fetch only when someone presses Run now, or import files.' },
+  reading: { auto: 'Read added files with the picture and speech models chosen below.',
+    manual: 'A person describes pictures and types what is said in videos. Text documents are still read automatically.' },
   dedup: { auto: 'Confirm copies automatically.', manual: 'List possible copies for a person to confirm.' },
   translation: { auto: 'Translate headlines with the translation model.', manual: 'A person types translations.', off: 'Keep the original headlines.' },
   entities: { manual: 'A person tags people, places and organisations (answer A5).', auto: 'A small model or an API tags them.' },
@@ -14,9 +16,17 @@ const MODE_HELP = {
   social: { auto: 'Rank posts against events automatically.', manual: 'A person attaches posts to events.' },
   drafting: { ai: 'A model writes a first draft from the citations and angle.', manual: 'A person writes every draft.' },
 };
-const STAGE_NAMES = { collection: 'Collect', dedup: 'Find copies', translation: 'Translate', entities: 'Tag entities',
+const STAGE_NAMES = { collection: 'Collect', reading: 'Read files', dedup: 'Find copies', translation: 'Translate', entities: 'Tag entities',
   clustering: 'Group into events', social: 'Rank social posts', drafting: 'Draft stories' };
-const TASK_NAMES = { translate: 'Translation', entities: 'Entity tagging', embed: 'Embeddings (event grouping)', draft: 'Drafting' };
+const TASK_NAMES = { translate: 'Translation', entities: 'Entity tagging', embed: 'Embeddings (event grouping)', draft: 'Drafting',
+  vision: 'Picture model (pictures and video frames)', transcribe: 'Speech model (speech in videos and audio)' };
+const SUGGESTION_KEY = { embed: 'embed', vision: 'vision', transcribe: 'transcribe' };
+const READER_NAMES = { text: 'Text reader', picture: 'Picture reader', video: 'Video and audio reader' };
+const READER_HELP = {
+  text: 'Read the documents you add: PDF, Word, plain text and saved web pages. Scanned PDFs without a text layer need a person.',
+  picture: 'Describe the pictures you add with the picture model, and copy any text that can be seen in them.',
+  video: 'Write down what is said with the speech model, and describe a few still frames with the picture model.',
+};
 const THRESHOLD_HELP = {
   near_dup_jaccard: ['Copy similarity', 'How alike two headlines must be (0.3 to 1) to count as copies.'],
   near_dup_window_days: ['Copy window (days)', 'How far back to look for copies.'],
@@ -115,8 +125,7 @@ export async function profileEditView(main, profileId) {
   });
 
   const modelFields = Object.keys(TASK_NAMES).map((task) => {
-    const providers = Object.entries(state.options.providers).filter(([key]) => !(task === 'embed' && key === 'anthropic'))
-      .map(([value, label]) => ({ value, label }));
+    const providers = state.options.task_providers[task].map((value) => ({ value, label: state.options.providers[value] || value }));
     const provider = select(providers, s.models[task].provider, { disabled });
     const listId = `models-${task}`;
     const model = el('input', { value: s.models[task].model, list: listId, disabled, placeholder: 'model name' });
@@ -124,20 +133,56 @@ export async function profileEditView(main, profileId) {
     const hint = el('span', { class: 'hint' });
     const refresh = () => {
       const p = provider.value;
-      const sugg = state.options.suggestions[p] || { chat: [], embed: [] };
+      const sugg = state.options.suggestions[p] || {};
       const local = (status[p] && status[p].models) || [];
-      const names = [...new Set([...(task === 'embed' ? sugg.embed : sugg.chat), ...local])];
+      const names = [...new Set([...(sugg[SUGGESTION_KEY[task] || 'chat'] || []), ...local])];
       datalist.replaceChildren(...names.map((n) => el('option', { value: n })));
       const st = status[p];
       hint.textContent = p === 'none' ? 'This step is done by hand.'
-        : ['ollama', 'openai_compat'].includes(p) ? (st && st.available ? `Local. Installed: ${(st.models || []).slice(0, 6).join(', ') || 'none found'}` : `Local, but not reachable now${st && st.error ? `: ${st.error}` : ''}.`)
-          : (st && st.available ? 'API: needs the internet; costs money.' : `API: ${(st && st.error) || 'not available'}`);
+        : p === 'whisper_local' ? whisperHint(st, model.value.trim())
+          : ['ollama', 'openai_compat'].includes(p) ? (st && st.available ? `Local. Installed: ${(st.models || []).slice(0, 6).join(', ') || 'none found'}` : `Local, but not reachable now${st && st.error ? `: ${st.error}` : ''}.`)
+            : (st && st.available ? 'API: needs the internet; costs money.' : `API: ${(st && st.error) || 'not available'}`);
       model.disabled = readOnly || p === 'none';
     };
     provider.addEventListener('change', () => { s.models[task].provider = provider.value; if (provider.value === 'none') { model.value = ''; s.models[task].model = ''; } refresh(); });
-    model.addEventListener('change', () => { s.models[task].model = model.value.trim(); });
+    model.addEventListener('change', () => { s.models[task].model = model.value.trim(); refresh(); });
     refresh();
     return el('fieldset', {}, el('legend', {}, TASK_NAMES[task]), el('div', { class: 'form-row' }, field('Provider', provider), field('Model', model)), hint, datalist);
+  });
+
+  const readerFields = Object.entries(state.options.reader_types).map(([reader, types]) => {
+    const conf = s.readers[reader];
+    const on = el('input', { type: 'checkbox', checked: conf.enabled, disabled });
+    on.addEventListener('change', () => { conf.enabled = on.checked; });
+    const boxes = types.map((ext) => {
+      const box = el('input', { type: 'checkbox', checked: conf.types.includes(ext), disabled, 'aria-label': `Read .${ext} files` });
+      box.addEventListener('change', () => {
+        const chosen = new Set(conf.types);
+        if (box.checked) chosen.add(ext); else chosen.delete(ext);
+        conf.types = types.filter((t) => chosen.has(t));
+      });
+      return el('label', { class: 'inline chip' }, box, `.${ext}`);
+    });
+    const extra = [];
+    if (reader === 'text') {
+      const pages = select([{ value: 'off', label: 'Off: use headlines, metadata and links only' },
+        { value: 'on_request', label: 'When I ask: one article page at a time' }], conf.article_pages, { disabled });
+      pages.addEventListener('change', () => { conf.article_pages = pages.value; });
+      extra.push(field('Fetch article pages', pages, 'Off by default. When it is on, each article shows “Read the full article”, which fetches that page once (needs the internet).'));
+    }
+    if (reader === 'video') {
+      const frames = el('input', { type: 'number', min: 0, max: 8, value: conf.frames, disabled });
+      frames.addEventListener('change', () => { conf.frames = Number(frames.value); });
+      const minutes = el('input', { type: 'number', min: 1, max: 600, value: conf.max_minutes, disabled });
+      minutes.addEventListener('change', () => { conf.max_minutes = Number(minutes.value); });
+      extra.push(field('Still frames to describe', frames, 'From 0 to 8. Each frame is one call to the picture model; 0 means speech only.'),
+        field('Longest file (minutes)', minutes, 'Longer videos and recordings are not read.'));
+    }
+    return el('fieldset', {}, el('legend', {}, READER_NAMES[reader]),
+      el('label', { class: 'inline' }, on, 'Use this reader'),
+      el('p', { class: 'small muted' }, READER_HELP[reader]),
+      el('div', { class: 'chips' }, boxes),
+      extra.length ? el('div', { class: 'form-row' }, extra) : null);
   });
 
   const thresholdFields = Object.entries(THRESHOLD_HELP).map(([key, [label, help]]) => {
@@ -178,6 +223,8 @@ export async function profileEditView(main, profileId) {
       el('div', { class: 'stack' }, checkpointFields), el('h3', { style: 'margin-top:1rem' }, 'Automatic acceptance'), el('div', { class: 'stack' }, autoAccept)),
     card('Sources this profile collects from', el('div', { class: 'stack' }, el('label', { class: 'inline' }, sourceAll, 'All enabled feeds and searches'),
       el('label', { class: 'inline' }, sourceSome, 'Only these:'), el('div', { class: 'stack', style: 'padding-left:1.5rem' }, sourceBoxes.length ? sourceBoxes : el('span', { class: 'muted small' }, 'No feeds or searches yet.')))),
+    card('Readers', el('p', { class: 'small muted' }, 'Choose which kinds of files this profile reads. Files are read from your computer only; ',
+      'Othello keeps what was read and a fingerprint of the file, never a copy of the file itself.'), readerFields),
     card('Models', el('p', { class: 'small muted' }, 'Local models (Ollama or an OpenAI-compatible server on this computer) are the default. API models need the internet and an API key. Check model names against the provider’s current documentation.'),
       modelFields),
     card('Thresholds', el('div', { class: 'form-grid' }, thresholdFields)),
@@ -185,6 +232,15 @@ export async function profileEditView(main, profileId) {
       field('Automatic drafts per run', autoEvents, 'For entirely AI runs: how many of the largest events get a draft. 0 means none.'),
       field('Articles needed for an automatic draft', minItems)), field('House style notes', style)),
   );
+}
+
+function whisperHint(st, size) {
+  if (!st) return 'Local speech model (faster-whisper).';
+  if (!st.available) return `Local, but not ready: ${st.error}`;
+  const have = st.models || [];
+  if (size && have.includes(size)) return `Local. Downloaded: ${have.join(', ')}. Works offline.`;
+  return `Local. The “${size || 'chosen'}” model is downloaded once, the first time a video is read; this needs the internet. `
+    + `Downloaded so far: ${have.join(', ') || 'none'}.`;
 }
 
 function offlineCard(settings) {

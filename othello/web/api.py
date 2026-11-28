@@ -3,14 +3,19 @@ the modules that do the work; the rules live there, not here."""
 
 from __future__ import annotations
 
+import hashlib
 import hmac
+import io
+import mimetypes
 import sqlite3
 import time
+import uuid
+from pathlib import Path
 
 from fastapi import APIRouter, Body, Depends, Query, Request, Response
-from fastapi.responses import PlainTextResponse
+from fastapi.responses import FileResponse, PlainTextResponse, Response as RawResponse
 
-from .. import __version__, audit, events, items as items_mod, jobs, social_rank, stories, tuning
+from .. import __version__, audit, events, items as items_mod, jobs, reading, social_rank, stories, tuning
 from ..backup import backup_now, list_backups
 from ..collect import import_items
 from ..db import all_rows, one, tx
@@ -21,7 +26,8 @@ from ..models.service import MODEL_SUGGESTIONS, PROVIDER_LABELS, provider_status
 from ..pipeline import STAGES, stage_overview
 from ..processing import dedup, entities as entities_mod, translate as translate_mod
 from ..runs import get_run, list_runs
-from ..settings import (CHECKPOINT_STAGES, MODE_CHOICES, PRESETS, active_profile, all_app_settings, create_profile,
+from ..settings import (ARTICLE_PAGE_CHOICES, CHECKPOINT_STAGES, MODE_CHOICES, PRESETS, READER_TYPES, TASK_PROVIDERS,
+                        active_profile, all_app_settings, create_profile,
                         delete_profile, get_profile, is_offline, list_profiles, set_active_profile, set_app_setting,
                         update_profile)
 from ..sources import create_source, delete_source, get_source, list_sources, update_source
@@ -174,7 +180,8 @@ def options(ctx: Ctx = Depends(auth)):
     return {"modes": MODE_CHOICES, "checkpoints": CHECKPOINT_STAGES, "stages": STAGES,
             "providers": PROVIDER_LABELS, "suggestions": MODEL_SUGGESTIONS, "languages": language_choices(),
             "labels": LABELS, "presets": [{"key": p["key"], "name": p["name"]} for p in PRESETS],
-            "entity_types": list(entities_mod.ENTITY_TYPES), "input_methods": list(stories.INPUT_METHODS)}
+            "entity_types": list(entities_mod.ENTITY_TYPES), "input_methods": list(stories.INPUT_METHODS),
+            "reader_types": READER_TYPES, "article_pages": ARTICLE_PAGE_CHOICES, "task_providers": TASK_PROVIDERS}
 
 
 @router.get("/profiles")
@@ -736,3 +743,105 @@ def backups_list(ctx: Ctx = Depends(admin)):
 @router.post("/backups")
 def backups_create(ctx: Ctx = Depends(admin)):
     return backup_now(ctx.conn, ctx.config.backup_dir, trigger="manual", user=ctx.user)
+
+
+# ------------------------------------------------------------------ readers: files, folders, article pages
+
+MAX_UPLOAD_BYTES = 4 * 1024 ** 3
+
+
+@router.post("/files")
+async def files_upload(request: Request, name: str = Query(...), item_id: int | None = None, ctx: Ctx = Depends(auth)):
+    """Receive one file as the raw request body. It waits in the inbox until it has been read, then is deleted."""
+    profile = ctx.profile
+    file_name = Path(name).name.strip()
+    if not file_name:
+        raise ValueError("The file needs a name.")
+    ext = Path(file_name).suffix.lower().lstrip(".")
+    reading.reader_or_error(profile, ext)
+    inbox = ctx.config.data_dir / "inbox"
+    inbox.mkdir(parents=True, exist_ok=True)
+    target = inbox / f"{uuid.uuid4().hex}.{ext}"
+    digest, size = hashlib.sha256(), 0
+    try:
+        with open(target, "wb") as out:
+            async for chunk in request.stream():
+                size += len(chunk)
+                if size > MAX_UPLOAD_BYTES:
+                    raise ValueError("Files larger than 4 GB cannot be uploaded. Add the folder that holds it instead.")
+                digest.update(chunk)
+                out.write(chunk)
+        if size == 0:
+            raise ValueError("The file is empty.")
+        result = reading.add_file(ctx.conn, user=ctx.user, profile=profile, path=target, origin="upload",
+                                  file_name=file_name, sha256=digest.hexdigest(), size=size, item_id=item_id)
+    except BaseException:
+        target.unlink(missing_ok=True)
+        raise
+    if result["duplicate"]:
+        target.unlink(missing_ok=True)
+    return result
+
+
+@router.post("/files/folder")
+def files_folder(payload: dict | None = Body(None), ctx: Ctx = Depends(auth)):
+    data = body(payload)
+    return reading.add_folder(ctx.conn, user=ctx.user, profile=ctx.profile, folder=str(data.get("path") or ""),
+                              recursive=bool(data.get("recursive", True)))
+
+
+@router.get("/readings")
+def readings_list(status: str | None = None, item_id: int | None = None, limit: int = 100, offset: int = 0,
+                  ctx: Ctx = Depends(auth)):
+    return reading.list_readings(ctx.conn, status=status, item_id=item_id, limit=limit, offset=offset)
+
+
+@router.get("/readings/{reading_id}")
+def readings_get(reading_id: int, ctx: Ctx = Depends(auth)):
+    return reading.get_reading(ctx.conn, reading_id)
+
+
+def _kept_file(ctx: Ctx, reading_id: int) -> tuple[dict, Path]:
+    found = reading.get_reading(ctx.conn, reading_id)
+    path = Path(found["file_path"]) if found["file_path"] else None
+    if path is None or not path.exists():
+        raise LookupError("The file is not kept (only what was read is stored), or it has been moved.")
+    return found, path
+
+
+@router.get("/readings/{reading_id}/preview")
+def readings_preview(reading_id: int, ctx: Ctx = Depends(auth)):
+    """Pictures as a JPEG (so HEIC shows in every browser); videos and audio as they are."""
+    found, path = _kept_file(ctx, reading_id)
+    if found["reader"] == "picture":
+        from ..readers.picture import open_picture, to_jpeg
+
+        return RawResponse(to_jpeg(open_picture(path), max_side=1600), media_type="image/jpeg",
+                           headers={"Cache-Control": "no-store"})
+    if found["reader"] == "video":
+        media = mimetypes.guess_type(found["file_name"] or "")[0] or "application/octet-stream"
+        return FileResponse(path, media_type=media, headers={"Cache-Control": "no-store"})
+    raise ValueError("Documents are not shown in the browser; open the original file instead.")
+
+
+@router.put("/readings/{reading_id}")
+def readings_write(reading_id: int, payload: dict | None = Body(None), ctx: Ctx = Depends(auth)):
+    data = body(payload)
+    return reading.write_reading(ctx.conn, user=ctx.user, reading_id=reading_id, text=data.get("text", ""),
+                                 title=data.get("title"))
+
+
+@router.post("/readings/{reading_id}/retry")
+def readings_retry(reading_id: int, ctx: Ctx = Depends(auth)):
+    return reading.retry_reading(ctx.conn, user=ctx.user, reading_id=reading_id)
+
+
+@router.delete("/readings/{reading_id}")
+def readings_remove(reading_id: int, ctx: Ctx = Depends(auth)):
+    reading.remove_reading(ctx.conn, user=ctx.user, reading_id=reading_id)
+    return {"ok": True}
+
+
+@router.post("/items/{item_id}/read-article")
+def items_read_article(item_id: int, ctx: Ctx = Depends(auth)):
+    return reading.read_article_page(ctx.conn, user=ctx.user, profile=ctx.profile, item_id=item_id)

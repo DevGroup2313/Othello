@@ -248,8 +248,11 @@ def social_for_event(conn: sqlite3.Connection, event_id: int) -> list[dict]:
     rows = all_rows(
         conn,
         "SELECT sc.status AS match_status, sc.score, sc.score_entities, sc.score_words, sc.score_time, sc.rank,"
-        " sc.method, u.username AS decided_by, i.id, i.url, i.platform, i.account_handle, i.caption, i.transcript,"
-        " i.headline, i.headline_translated, i.published_at, i.account_is_public FROM social_candidates sc"
+        " sc.method, u.username AS decided_by, i.id, i.kind, i.url, i.platform, i.account_handle, i.caption, i.transcript,"
+        " i.headline, i.headline_translated, i.published_at, i.account_is_public,"
+        " (SELECT r.file_name FROM readings r WHERE r.item_id = i.id AND r.file_name IS NOT NULL ORDER BY r.id LIMIT 1) AS file_name,"
+        " (SELECT substr(r.text, 1, 400) FROM readings r WHERE r.item_id = i.id AND r.status = 'done' ORDER BY r.id LIMIT 1) AS read_excerpt"
+        " FROM social_candidates sc"
         " JOIN items i ON i.id = sc.item_id LEFT JOIN users u ON u.id = sc.decided_by WHERE sc.event_id = ?"
         " ORDER BY CASE sc.status WHEN 'accepted' THEN 0 WHEN 'candidate' THEN 1 ELSE 2 END, sc.rank, sc.score DESC",
         (event_id,))

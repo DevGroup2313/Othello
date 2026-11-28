@@ -23,7 +23,7 @@ from .. import __version__
 from ..config import Config
 from ..db import Database, migrate
 from ..jobs import Worker
-from ..models import ModelBlocked, ModelError, ModelRefusal, keys
+from ..models import ModelBlocked, ModelError, ModelRefusal, keys, transcribe
 from ..settings import ensure_presets
 from .api import NotSignedIn, router
 
@@ -44,6 +44,8 @@ def create_app(config: Config, *, start_worker: bool = True, factory: Callable |
         migrate(conn)
         ensure_presets(conn)
     keys.configure(config.data_dir)
+    transcribe.configure(config.data_dir)
+    (config.data_dir / "inbox").mkdir(parents=True, exist_ok=True)
     worker = Worker(database, config.backup_dir, factory=factory) if start_worker else None
 
     @asynccontextmanager

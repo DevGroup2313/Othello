@@ -20,6 +20,7 @@ from .clustering import matching_text
 from .db import all_rows, one, tx
 from .processing import Progress, ShouldStop, never_stop, no_progress
 from .processing.entities import entities_for
+from .reading import readings_text
 from .text import keywords
 from .util import now_iso, parse_iso, to_iso, utcnow
 
@@ -88,13 +89,13 @@ def run_social_ranking(conn: sqlite3.Connection, *, profile: dict, user: dict | 
     settings = profile["settings"]
     mode = settings["modes"]["social"]
     th = settings["thresholds"]
-    posts = all_rows(conn, "SELECT id, headline, headline_translated, caption, transcript, language, published_at"
-                           " FROM items WHERE kind = 'social'")
+    posts = all_rows(conn, "SELECT id, kind, headline, headline_translated, caption, transcript, language, published_at"
+                           " FROM items WHERE kind IN ('social', 'document')")
     stats = {"posts": len(posts), "events_ranked": 0, "new_candidates": 0, "updated": 0, "removed": 0,
              "waiting_for_person": 0, "mode": mode}
     if mode != "auto" or not posts:
         if mode == "manual":
-            stats["waiting_for_person"] = one(conn, "SELECT COUNT(*) AS n FROM items i WHERE i.kind = 'social' AND NOT"
+            stats["waiting_for_person"] = one(conn, "SELECT COUNT(*) AS n FROM items i WHERE i.kind IN ('social', 'document') AND NOT"
                                                     " EXISTS (SELECT 1 FROM social_candidates sc WHERE sc.item_id = i.id)")["n"]
         return stats
     window = float(th["social_window_hours"])
@@ -106,11 +107,15 @@ def run_social_ranking(conn: sqlite3.Connection, *, profile: dict, user: dict | 
                       (to_iso(low), to_iso(high)))
     profiles = event_profiles(conn, [e["id"] for e in events], settings["working_language"])
     post_entities = entities_for(conn, [p["id"] for p in posts])
+    read = readings_text(conn, [p["id"] for p in posts])
     features: dict[int, dict] = {}
     index: dict[str, set[int]] = defaultdict(set)
     for post in posts:
+        words = post_words(post, settings["working_language"])
+        if read.get(post["id"]):
+            words |= set(keywords(read[post["id"]][:6000], post.get("language")))
         feat = {"entities": {e["norm"] for e in post_entities.get(post["id"], [])},
-                "words": post_words(post, settings["working_language"]), "time": parse_iso(post["published_at"])}
+                "words": words, "time": parse_iso(post["published_at"])}
         features[post["id"]] = feat
         for ent in feat["entities"]:
             index["e:" + ent].add(post["id"])
@@ -185,8 +190,8 @@ def attach_post(conn: sqlite3.Connection, *, user: dict, event_id: int, item_id:
     if one(conn, "SELECT id FROM events WHERE id = ? AND status = 'open'", (event_id,)) is None:
         raise LookupError("open event not found")
     post = one(conn, "SELECT id, kind FROM items WHERE id = ?", (item_id,))
-    if post is None or post["kind"] != "social":
-        raise ValueError("only social media posts can be attached here")
+    if post is None or post["kind"] not in ("social", "document"):
+        raise ValueError("only social media posts and added files can be attached here")
     now = now_iso()
     with tx(conn):
         conn.execute("INSERT INTO social_candidates (event_id, item_id, score, status, method, decided_by, decided_at,"

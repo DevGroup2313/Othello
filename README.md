@@ -1,6 +1,6 @@
 # Othello
 
-Othello is a workbench for turning news and social media data into story drafts. It collects headlines, finds copies, translates, groups articles that report the same event, ranks social posts against each event, and helps you write a story from sources you have approved. Every step can be done by hand or automatically, and the result is always a draft that a person must check.
+Othello is a workbench for turning news and social media data into story drafts. It collects headlines, reads the documents, pictures and videos you add, finds copies, translates, groups articles that report the same event, ranks social posts and added files against each event, and helps you write a story from sources you have approved. Every step can be done by hand or automatically, and the result is always a draft that a person must check.
 
 Othello runs on your own computer. It works without internet, and it uses the internet only when you choose to fetch news sources or to call a frontier model API (Claude, Gemini or OpenAI). Local models are the default.
 
@@ -10,23 +10,24 @@ Othello runs on your own computer. It works without internet, and it uses the in
 2. [Install and start](#install-and-start)
 3. [Local models with Ollama](#local-models-with-ollama)
 4. [Speaking your angle with Handy](#speaking-your-angle-with-handy)
-5. [Frontier model APIs](#frontier-model-apis)
-6. [Working by hand or with AI](#working-by-hand-or-with-ai)
-7. [The record](#the-record)
-8. [Offline mode, backups and your data](#offline-mode-backups-and-your-data)
-9. [Your answers and where they are built](#your-answers-and-where-they-are-built)
-10. [What has been tested](#what-has-been-tested)
-11. [Limits and next steps](#limits-and-next-steps)
-12. [For developers](#for-developers)
+5. [Reading files: documents, pictures and videos](#reading-files-documents-pictures-and-videos)
+6. [Frontier model APIs](#frontier-model-apis)
+7. [Working by hand or with AI](#working-by-hand-or-with-ai)
+8. [The record](#the-record)
+9. [Offline mode, backups and your data](#offline-mode-backups-and-your-data)
+10. [Your answers and where they are built](#your-answers-and-where-they-are-built)
+11. [What has been tested](#what-has-been-tested)
+12. [Limits and next steps](#limits-and-next-steps)
+13. [For developers](#for-developers)
 
 ## What Othello does
 
 | Stage | What happens | Where in the app |
 |---|---|---|
-| 1. Collection | RSS feeds, GDELT searches, and imports of articles and social posts (CSV or a form). Run now, or on a schedule. | Sources |
-| 2. Processing | Headline, link and metadata only (no article text). Times in UTC. Exact copies removed by link; near copies found by headline. Translation into your working language. Entity tagging (people, places, organisations). | Processing |
+| 1. Collection | RSS feeds, GDELT searches, imports of articles and social posts (CSV or a form), and files you add from this computer. Run now, or on a schedule. | Sources |
+| 2. Processing | Readers turn added files into text: documents are read, pictures described and videos transcribed. Articles keep their headline, link and metadata; an article page is read only when you ask (off by default). Times in UTC. Exact copies removed by link; near copies found by headline. Translation into your working language. Entity tagging (people, places, organisations). | Processing |
 | 3. Event grouping | Articles that share entities or words within a time window become candidates; a similarity check confirms them. People accept, reject, merge and split. | Events |
-| 4. Social ranking | Posts are scored against each event on shared entities, shared words (caption and transcript) and time. The best 30 per event are kept for review. | Events, inside each event |
+| 4. Social ranking | Posts and added files are scored against each event on shared entities, shared words (caption, transcript and what the readers found) and time. The best 30 per event are kept for review. | Events, inside each event |
 | 5. Review and writing | Choose citations and labels, give your angle (typed or spoken with Handy), write the draft yourself or have a model draft it from your approved citations only, run the citation check, keep every version, mark the draft as checked, export. | Stories |
 | 6. Publishing | Not part of Othello. Exports are drafts for your own publishing tools. | Stories, Export |
 
@@ -73,6 +74,12 @@ Local models are the default for translation, entity tagging, embeddings (event 
    ```
 
    In November 2026 the Ollama library listed these at about 5.2 GB, 2.5 GB and 1.2 GB. Please check the [Ollama library](https://ollama.com/library) for current sizes.
+
+   To have pictures and video frames described by a local model, also download the picture model the recommended profile uses (please check its current size in the Ollama library):
+
+   ```bash
+   ollama pull qwen3-vl:8b
+   ```
 3. In Othello, open Settings and press Check connections. Installed models appear there and in the profile editor.
 
 On a 16 GB computer, models of about 7 to 8 billion parameters are a realistic ceiling. This is an estimate; test it on your machine. Othello runs one job at a time, so only one model works at once. A local draft can take a few minutes.
@@ -90,12 +97,38 @@ Othello can also use any server that speaks the OpenAI protocol on your computer
 
 The browser never uses the microphone itself; Handy does. Please check Handy's own documentation for its current settings.
 
+Handy also works in the boxes where you describe a picture or type what is said in a video (see the next section).
+
+## Reading files: documents, pictures and videos
+
+Stage 2 has three readers. They turn the files you add into text, which Othello uses to match files to events and to check drafts.
+
+| Reader | Files | How it reads |
+|---|---|---|
+| Text | PDF, Word (.docx), plain text (.txt, .md), saved web pages (.html, .htm) | Reads the text directly. No model is needed. A scanned PDF without a text layer cannot be read this way; add its pages as pictures instead. |
+| Picture | JPEG, PNG, WebP, HEIC and HEIF (iPhone photos); GIF, BMP and TIFF can be turned on | The picture model describes the picture and copies any text it can see. It is told not to identify people and not to guess anything it cannot see. Pictures are made smaller (at most 1280 pixels on the longest side) before they are sent. The date a photo was taken is read from the file when it is there. |
+| Video and audio | MP4, MOV, M4V and WebM; MKV, AVI, MP3, M4A, WAV, OGG and FLAC can be turned on | The speech model writes down what is said, with times. The picture model describes a few still frames (3 by default). |
+
+**Adding files.** On the Sources page, either upload files or type the path of a folder on this computer. A folder is read where it is: Othello never changes, moves or deletes your files. To add the video of a social post, open the post on the Processing page and press "Add the video or picture"; its transcript then fills the post's transcript field (answer M5). Nothing is ever downloaded from social media platforms.
+
+**What is kept.** Only what was read, plus a fingerprint of the file (a SHA-256 hash) so the same file is not added twice. An uploaded file waits in the `inbox` folder inside your data folder and is deleted once it has been read. It is kept while it waits for a person, so you can look at it.
+
+**Settings.** Each profile has a Readers card. Turn each reader on or off, tick the file types to read, choose how many still frames to describe (0 to 8) and the longest video to read. "Fetch article pages" is off by default. When you set it to "When I ask", each article on the Processing page gets a "Read the full article" button, which fetches that one page and keeps only its text. Pages are never fetched in offline mode.
+
+**Models.** The picture model and the speech model are chosen per profile, like the other models.
+* Picture model: a local model through Ollama by default (`qwen3-vl:8b`), or Claude, Gemini or OpenAI.
+* Speech model: faster-whisper by default, which runs Whisper models on this computer. The "small" model is downloaded once, the first time a video is read. Hugging Face listed it at approximately 480 MB in November 2026. After that it works offline. OpenAI's speech to text API is the other option.
+
+**By hand.** In the "Entirely manual" preset, or when no model is set, pictures and videos wait on the Processing page under "Files and readers". Look at the picture or play the video, then type the description or transcript (or speak it with Handy). Text documents are always read automatically, because no model is involved. You can correct any reading there too.
+
+**In drafts.** The drafting model sees a short excerpt (about 700 characters) of what was read from each cited file, chosen by how well it matches the story. The citation check compares numbers and quotations with everything that was read, not only the excerpt.
+
 ## Frontier model APIs
 
 API models are optional. To use them:
 
 1. An admin opens Settings, API keys, and pastes a key for Anthropic (Claude), Gemini or OpenAI. Keys are encrypted before they are stored. The encryption key is the file `secret.key` in your data folder; keep a copy of it with your backups. Othello never shows a saved key again, only its last four characters.
-2. Choose the provider and model for each task in your profile. The "AI with frontier model APIs" preset uses Claude for translation, entities and drafting, and OpenAI for embeddings (Anthropic offers no embeddings API).
+2. Choose the provider and model for each task in your profile. The "AI with frontier model APIs" preset uses Claude for translation, entities, drafting and describing pictures, and OpenAI for embeddings and speech to text (Anthropic offers neither).
 3. Spending is tracked for every call. API calls stop when the monthly cap is reached; it starts at $10 and an admin can change it in Settings. Local models are never limited.
 
 Claude prices are built in from Anthropic's price table as cached on 2026-11-03. Othello ships no Gemini or OpenAI prices, because they could not be verified when this was written; add them in Settings from each provider's pricing page. Model names change over time, so please check them against each provider's current documentation.
@@ -108,8 +141,8 @@ A profile decides how each stage runs. Othello ships four read-only presets; cop
 
 | Preset | What it does |
 |---|---|
-| Local AI with review checkpoints | Recommended start. Local models do the routine work. A person tags entities. The run pauses after entities, grouping and social ranking for review. |
-| Entirely manual | A person does every step: translating, tagging, grouping, attaching posts and writing. No model is used. |
+| Local AI with review checkpoints | Recommended start. Local models do the routine work, including reading files. A person tags entities. The run pauses after reading files, entities, grouping and social ranking when something needs review. |
+| Entirely manual | A person does every step: describing pictures, transcribing videos, translating, tagging, grouping, attaching posts and writing. No model is used. |
 | Entirely AI (local models) | Every stage runs automatically without pauses and drafts the five largest events. Drafts still need a person to check them. |
 | AI with frontier model APIs | Like the recommended preset, with Claude and OpenAI models. Needs the internet and API keys. |
 
@@ -163,28 +196,37 @@ Every decision at every stage is written to an append-only record: who made it, 
 | M2 API keys | Typed in Settings, encrypted | Fernet encryption with a separate key file. |
 | M3 Independence | Owner groups and copies count once | Used for label suggestions. |
 | M4 GDELT time | Seen date, flagged | Stored as the publication time and marked approximate. |
-| M5 Video | Caption plus transcript | Optional transcript field used for matching; nothing is downloaded. |
+| M5 Video | Caption plus transcript | Optional transcript field used for matching; nothing is downloaded. A video file you add for a post is transcribed into that field. |
 | M6 Privacy | Flag only | Posts are marked public figure or private person; warnings in events and the citation check. |
 | M7 Test set | Tuning tool | Tuning page: label a sample, test thresholds, apply the best. |
 | M8 Costs | Track and cap | Cost per call, $10 monthly cap by default. |
 | M9 Backups | Scheduled and manual | Daily backups (keep 14) and "Back up now". |
 | M10 Versions | Keep every version | Numbered versions with compare and restore. |
+| R1 Readers | Text, picture and video readers in Stage 2, with settings for the document types | Three readers, each with on/off and file type settings in every profile. |
+| R2 Media source | Files you add | Upload or a folder on this computer; nothing is downloaded from platforms. |
+| R3 Keeping files | Only what was read | Text and a fingerprint are kept; uploads are deleted after reading; folder files are never changed. |
+| R4 Text reader | Documents you add, plus headlines, metadata and links; article pages only when asked, off by default | "Fetch article pages" is off in every preset; "When I ask" adds a button per article. |
+| R5 Use in drafts | Short excerpts | About 700 characters per cited file go to the drafting model; the check uses all of the text. |
 
 ## What has been tested
 
-* 92 automated tests cover collection, normalisation, copies, translation, entities, event grouping, social ranking, independence labels, the tuning tool, stories, the citation check, versions, export, accounts, encrypted keys, backups, the pipeline with checkpoints, and the web API with its security checks.
-* The full interface was driven in a real browser (Chromium): sign-up, imports, a pipeline run that paused at three checkpoints and continued, event review, a story written by hand, checked and exported, and the record verified as intact. The script is in `tests/e2e/ui_smoke.js`.
+* 112 automated tests cover collection, normalisation, the three readers (PDF, Word, web page and plain text files, pictures with their dates, generated videos with sound, folders, duplicates, uploads being deleted, reading by hand, article pages on request and offline), copies, translation, entities, event grouping, social ranking, independence labels, the tuning tool, stories, excerpts in drafts, the citation check, versions, export, accounts, encrypted keys, backups, the pipeline with checkpoints, and the web API with its security checks.
+* The full interface was driven in a real browser (Chromium): sign-up, imports, a PDF and a picture added, a pipeline run that paused at four checkpoints and continued, the PDF read automatically, the picture described by hand, event review, a story written by hand, checked and exported, and the record verified as intact. The script is in `tests/e2e/ui_smoke.js`.
+* Real speech to text: a 9-second spoken clip (made with espeak-ng) inside an MP4 was read by the reading stage with faster-whisper's "small" model on a 4-core computer without a graphics card, in about 4 seconds, with timestamps. It worked again in offline mode once the model was downloaded, and offline mode with a model that was not downloaded stopped with a clear message. The transcript heard "quay" as "key", a reminder that a person should check transcripts. This test found a fault that was then fixed: faster-whisper 1.2.1 cannot decode sound with PyAV 19, so Othello now decodes the sound itself.
 * Live RSS feeds (BBC World and The Guardian) were fetched and parsed correctly, including the "unchanged since last fetch" check.
 * A real local model was run through the app: Qwen3 0.6B and bge-small (embeddings) behind llama-cpp-python's OpenAI-compatible server, on a 4-core computer without a graphics card. Translation, automatic entity tagging, grouping with real embeddings (two earthquake reports grouped; a football report about the same city kept apart) and an AI draft (about 30 seconds) all worked. This run found two faults that were then fixed: a broken batch reply from the small model, and embeddings returned per word instead of per headline. Such a small model is only a test; its translations and drafts were weak, which is why the presets use larger models.
 * Each other connector (Ollama, Claude, Gemini, OpenAI) was tested against the request and reply formats in that provider's documentation, using simulated replies.
 
-Not tested here: a live GDELT search (the build environment's network proxy reset the connection; the request follows GDELT's documented format), real Claude, Gemini or OpenAI calls (no keys were used), Ollama itself, and Handy (a desktop app). Please try these on your own computer first.
+Not tested here: a live GDELT search (the build environment's network proxy reset the connection; the request follows GDELT's documented format), real Claude, Gemini or OpenAI calls (no keys were used, so picture descriptions by these APIs and OpenAI speech to text were tested with simulated replies only), Ollama itself (including its picture models), real HEIC photos from a phone, and Handy (a desktop app). Please try these on your own computer first.
 
 ## Limits and next steps
 
 * Thresholds for grouping are starting points. Use the Tuning page on your own data before relying on automatic grouping.
 * Only the headline (or, for posts, the caption excerpt) is translated. Transcripts in other languages help matching only through entity names.
-* The citation check compares numbers, quotations and names with the cited headlines and notes. It cannot read the articles, so a person must still check facts against the sources.
+* The citation check compares numbers, quotations and names with the cited headlines, notes and anything the readers extracted. It does not read article pages unless you asked for them, so a person must still check facts against the sources.
+* Picture and speech models make mistakes, such as words that sound alike or text misread in a photo. Check what was read on the Processing page before you rely on it.
+* Numbers written as words ("three hundred") are not matched with figures ("300") by the citation check.
+* Old Word files (.doc), scanned PDFs (without a picture reader pass) and pages behind a paywall are not read.
 * Schedules and automatic backups run only while Othello is open.
 * Ideas for later: topic sections (the event topic field is reserved for them), a corrections log for a future website, and a packaged desktop app.
 
@@ -202,4 +244,4 @@ python3 -m venv .venv
 .venv/bin/python -m pytest -q
 ```
 
-Layout: `othello/collectors` (RSS, GDELT, imports), `othello/processing` (copies, translation, entities), `othello/clustering.py`, `othello/social_rank.py`, `othello/stories.py`, `othello/pipeline.py`, `othello/jobs.py`, `othello/models` (connectors, keys, prices), `othello/web` (API and the HTML interface), `othello/migrations` (database schema), `tests`.
+Layout: `othello/collectors` (RSS, GDELT, imports), `othello/readers` and `othello/reading.py` (text, picture and video readers), `othello/processing` (copies, translation, entities), `othello/clustering.py`, `othello/social_rank.py`, `othello/stories.py`, `othello/pipeline.py`, `othello/jobs.py`, `othello/models` (connectors, keys, prices), `othello/web` (API and the HTML interface), `othello/migrations` (database schema), `tests`.

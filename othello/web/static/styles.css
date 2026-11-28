@@ -215,3 +215,15 @@ td .headline { font-family: var(--serif); font-size: 1rem; }
 .kv dt { color: var(--muted); }
 .kv dd { margin: 0; }
 .loading { padding: 2rem 0; }
+
+/* readers: files, previews and what was read */
+a.chip { text-decoration: none; color: var(--text); padding: .15rem .6rem; }
+a.chip.active { background: var(--accent); border-color: var(--accent); color: #fff; }
+.reading { display: grid; grid-template-columns: minmax(0, 15rem) minmax(0, 1fr); gap: .9rem; align-items: start; }
+.reading.no-preview { grid-template-columns: minmax(0, 1fr); }
+.preview img, .preview video { display: block; width: 100%; max-height: 18rem; object-fit: contain; border-radius: 6px;
+  background: var(--surface-2); border: 1px solid var(--border); }
+.preview audio { width: 100%; }
+.read-text { white-space: pre-wrap; word-break: break-word; font-size: .9rem; background: var(--surface-2); border-radius: 6px;
+  padding: .5rem .65rem; max-height: 16rem; overflow: auto; margin: .4rem 0; }
+@media (max-width: 640px) { .reading { grid-template-columns: minmax(0, 1fr); } }

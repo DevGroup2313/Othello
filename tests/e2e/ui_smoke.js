@@ -27,6 +27,22 @@ const POSTS = [
   'tiktok,https://www.tiktok.com/@d/video/4,@d,2026-11-27T09:30:00Z,Look at this,the river burst its banks near the harbour in Portsmouth,',
 ].join('\n');
 
+// A one-page PDF with a text layer, built by hand so the test needs no PDF library.
+function tinyPdf(text) {
+  const stream = `BT /F1 18 Tf 72 720 Td (${text}) Tj ET`;
+  const objs = ['<< /Type /Catalog /Pages 2 0 R >>', '<< /Type /Pages /Kids [3 0 R] /Count 1 >>',
+    '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >> >>',
+    `<< /Length ${stream.length} >>\nstream\n${stream}\nendstream`, '<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>'];
+  let out = '%PDF-1.4\n';
+  const offsets = [];
+  objs.forEach((body, i) => { offsets.push(out.length); out += `${i + 1} 0 obj\n${body}\nendobj\n`; });
+  const xref = out.length;
+  out += `xref\n0 ${objs.length + 1}\n0000000000 65535 f \n`;
+  offsets.forEach((off) => { out += `${String(off).padStart(10, '0')} 00000 n \n`; });
+  out += `trailer\n<< /Size ${objs.length + 1} /Root 1 0 R >>\nstartxref\n${xref}\n%%EOF\n`;
+  return Buffer.from(out, 'latin1');
+}
+
 (async () => {
   const browser = await chromium.launch();
   const page = await browser.newPage({ viewport: { width: 1360, height: 900 } });
@@ -35,7 +51,11 @@ const POSTS = [
   page.on('pageerror', (err) => errors.push(`pageerror: ${err.message}`));
   page.on('dialog', (d) => d.accept());
   page.on('response', (r) => { if (r.status() >= 400) errors.push(`HTTP ${r.status()} ${r.request().method()} ${r.url()}`); });
-  const shot = async (name) => page.screenshot({ path: path.join(OUT, `${name}.png`), fullPage: true });
+  const shot = async (name) => {
+    const text = await page.locator('main').innerText().catch(() => '');
+    if (/\b(null|undefined|NaN)\b/.test(text)) errors.push(`"null", "undefined" or "NaN" shown on ${name}`);
+    await page.screenshot({ path: path.join(OUT, `${name}.png`), fullPage: true });
+  };
   const step = (text) => console.log(`- ${text}`);
 
   await page.goto(BASE);
@@ -61,6 +81,22 @@ const POSTS = [
   await page.locator('button:has-text("Import")').nth(1).click();
   await page.waitForSelector('text=3 new, 0 already known');
   step('8 articles and 3 posts imported');
+  // A picture drawn in the browser, saved as JPEG.
+  const jpegUrl = await page.evaluate(() => {
+    const c = document.createElement('canvas');
+    c.width = 800; c.height = 500;
+    const g = c.getContext('2d');
+    g.fillStyle = '#35618f'; g.fillRect(0, 0, 800, 500);
+    g.fillStyle = '#ffffff'; g.font = 'bold 56px sans-serif'; g.fillText('QUAY STREET', 200, 260);
+    return c.toDataURL('image/jpeg', 0.9);
+  });
+  await page.locator('input[aria-label="Files to add"]').setInputFiles([
+    { name: 'council-statement.pdf', mimeType: 'application/pdf', buffer: tinyPdf('Council opens two shelters near Portsmouth harbour') },
+    { name: 'quay-street.jpg', mimeType: 'image/jpeg', buffer: Buffer.from(jpegUrl.split(',')[1], 'base64') },
+  ]);
+  await page.click('button:has-text("Add these files")');
+  await page.waitForSelector('text=2 added, 0 already added, 0 not added');
+  step('a PDF and a picture added for the readers');
   await shot('03-sources');
 
   await page.goto(`${BASE}#/pipeline`);
@@ -83,6 +119,18 @@ const POSTS = [
   await page.goto(`${BASE}#/items?view=needs_entities`);
   await page.waitForSelector('h1:has-text("Processing")');
   await shot('06-processing-entities');
+
+  await page.goto(`${BASE}#/items?view=files`);
+  await page.waitForSelector('text=Council opens two shelters near Portsmouth harbour');
+  const pictureCard = page.locator('article.card:has-text("quay-street.jpg")');
+  const pictureStatus = await pictureCard.locator('.badge').nth(1).innerText();
+  step(`PDF read automatically; the picture is "${pictureStatus}" (no picture model runs here)`);
+  await shot('06b-files-and-readers');
+  await pictureCard.locator('textarea').fill('A blue sign with the words QUAY STREET in white capital letters.');
+  await pictureCard.locator('button:has-text("Save")').click();
+  await page.waitForSelector('text=Saved. It is now used for matching and drafting.');
+  await page.waitForSelector('article.card:has-text("quay-street.jpg") .badge:has-text("read")');
+  step('picture described by hand, now marked as read');
 
   await page.goto(`${BASE}#/events`);
   await page.waitForSelector('h1:has-text("Events")');

@@ -75,6 +75,8 @@ def source_groups(conn: sqlite3.Connection, event_id: int) -> dict:
 def suggest_label(conn: sqlite3.Connection, event_id: int, item_kind: str) -> tuple[str, str]:
     if item_kind == "social":
         return "social_unconfirmed", "A social media post. Not confirmed by an independent news report."
+    if item_kind == "document":
+        return "single_source", "A file a person added. On its own it counts as one source."
     groups = source_groups(conn, event_id)
     note = "" if groups["reviewed_only"] else " (based on matches nobody has reviewed yet)"
     if groups["count"] >= 2:

@@ -7,6 +7,7 @@ import {
 
 const QUEUE_LINKS = {
   collection: ['#/sources', 'Sources and imports'],
+  reading: ['#/items?view=files', 'Files and readers'],
   dedup: ['#/items?view=duplicate_suggestions', 'Confirm copies'],
   translation: ['#/items?view=needs_translation', 'Translate by hand'],
   entities: ['#/items?view=needs_entities', 'Tag entities'],
@@ -23,6 +24,8 @@ function countLines(stage) {
       return [`${c.sources} enabled feeds and searches`, `${c.items} items collected`,
         last ? `Last run: ${fmtTime(last.started_at)} (${last.status})` : 'Not run yet'];
     }
+    case 'reading': return [`${c.pending} files not read yet`, `${c.waiting} waiting for a person, ${c.failed} could not be read`,
+      `${c.done} read`];
     case 'dedup': return [`${c.unchecked} not checked yet`, `${c.suggestions} copies waiting for a person`, `${c.copies} copies found`];
     case 'translation': return [`${c.waiting} waiting`, `${c.failed} failed`, `${c.done} translated`];
     case 'entities': return [`${c.waiting} waiting`, `${c.failed} failed`, `${c.done} tagged`];
@@ -101,7 +104,7 @@ export async function pipelineView(main) {
       if (await attempt(() => api('POST', '/jobs', { kind: 'pipeline' }), 'The pipeline has started.')) render();
     }, { kind: 'primary', disabled: active.some((j) => ['pipeline', 'stage'].includes(j.kind)) });
     const stageCards = stages.map((stage, index) => {
-      const [href, text] = QUEUE_LINKS[stage.key];
+      const [href, text] = QUEUE_LINKS[stage.key] || ['#/pipeline', 'Pipeline'];
       const runOne = button('Run this stage', async () => {
         if (await attempt(() => api('POST', '/jobs', { kind: 'stage', stage: stage.key }), `${stage.name}: started.`)) render();
       }, { small: true, disabled: active.some((j) => ['pipeline', 'stage'].includes(j.kind)) });

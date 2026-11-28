@@ -119,6 +119,7 @@ def _validate_app_setting(key: str, value: Any) -> Any:
 
 MODE_CHOICES = {
     "collection": ("auto", "manual"),
+    "reading": ("auto", "manual"),
     "dedup": ("auto", "manual"),
     "translation": ("auto", "manual", "off"),
     "entities": ("manual", "auto"),
@@ -126,15 +127,32 @@ MODE_CHOICES = {
     "social": ("auto", "manual"),
     "drafting": ("ai", "manual"),
 }
-CHECKPOINT_STAGES = ("collection", "dedup", "translation", "entities", "clustering", "social")
-MODEL_TASKS = ("translate", "entities", "embed", "draft")
-PROVIDERS = ("ollama", "openai_compat", "anthropic", "gemini", "openai", "none")
+CHECKPOINT_STAGES = ("collection", "reading", "dedup", "translation", "entities", "clustering", "social")
+MODEL_TASKS = ("translate", "entities", "embed", "draft", "vision", "transcribe")
+PROVIDERS = ("ollama", "openai_compat", "anthropic", "gemini", "openai", "whisper_local", "none")
+CHAT_PROVIDERS = ("ollama", "openai_compat", "anthropic", "gemini", "openai", "none")
+TASK_PROVIDERS = {
+    "translate": CHAT_PROVIDERS,
+    "entities": CHAT_PROVIDERS,
+    "draft": CHAT_PROVIDERS,
+    "vision": CHAT_PROVIDERS,
+    "embed": ("ollama", "openai_compat", "gemini", "openai", "none"),
+    "transcribe": ("whisper_local", "openai", "none"),
+}
+# File types each reader can read. A profile chooses which of them are analysed.
+READER_TYPES = {
+    "text": ("pdf", "docx", "txt", "md", "html", "htm"),
+    "picture": ("jpg", "jpeg", "png", "webp", "gif", "heic", "heif", "bmp", "tif", "tiff"),
+    "video": ("mp4", "mov", "m4v", "webm", "mkv", "avi", "mp3", "m4a", "wav", "ogg", "flac"),
+}
+ARTICLE_PAGE_CHOICES = ("off", "on_request")
 
 DEFAULT_PROFILE_SETTINGS: dict[str, Any] = {
     "working_language": "en",
     "sources": {"use_all": True, "source_ids": []},
     "modes": {
         "collection": "auto",
+        "reading": "auto",
         "dedup": "auto",
         "translation": "auto",
         "entities": "manual",
@@ -144,6 +162,7 @@ DEFAULT_PROFILE_SETTINGS: dict[str, Any] = {
     },
     "checkpoints": {
         "collection": False,
+        "reading": True,
         "dedup": False,
         "translation": False,
         "entities": True,
@@ -156,6 +175,13 @@ DEFAULT_PROFILE_SETTINGS: dict[str, Any] = {
         "entities": {"provider": "ollama", "model": "qwen3:4b"},
         "embed": {"provider": "ollama", "model": "bge-m3"},
         "draft": {"provider": "ollama", "model": "qwen3:8b"},
+        "vision": {"provider": "ollama", "model": "qwen3-vl:8b"},
+        "transcribe": {"provider": "whisper_local", "model": "small"},
+    },
+    "readers": {
+        "text": {"enabled": True, "types": ["pdf", "docx", "txt", "md", "html", "htm"], "article_pages": "off"},
+        "picture": {"enabled": True, "types": ["jpg", "jpeg", "png", "webp", "heic", "heif"]},
+        "video": {"enabled": True, "types": ["mp4", "mov", "m4v", "webm"], "frames": 3, "max_minutes": 60},
     },
     "thresholds": {
         "near_dup_jaccard": 0.6,
@@ -223,14 +249,16 @@ PRESETS: list[dict] = [
         "description": "A person does every step in the interface: translating, tagging entities, "
                        "grouping events, attaching posts and writing. No model is used.",
         "settings": _preset({
-            "modes": {"collection": "manual", "dedup": "manual", "translation": "manual",
+            "modes": {"collection": "manual", "reading": "manual", "dedup": "manual", "translation": "manual",
                       "entities": "manual", "clustering": "manual", "social": "manual",
                       "drafting": "manual"},
             "checkpoints": {k: False for k in CHECKPOINT_STAGES},
             "models": {"translate": {"provider": "none", "model": ""},
                        "entities": {"provider": "none", "model": ""},
                        "embed": {"provider": "none", "model": ""},
-                       "draft": {"provider": "none", "model": ""}},
+                       "draft": {"provider": "none", "model": ""},
+                       "vision": {"provider": "none", "model": ""},
+                       "transcribe": {"provider": "none", "model": ""}},
         }),
     },
     {
@@ -256,7 +284,9 @@ PRESETS: list[dict] = [
             "models": {"translate": {"provider": "anthropic", "model": "claude-opus-5-5"},
                        "entities": {"provider": "anthropic", "model": "claude-opus-5-5"},
                        "embed": {"provider": "openai", "model": "text-embedding-3-small"},
-                       "draft": {"provider": "anthropic", "model": "claude-opus-5-5"}},
+                       "draft": {"provider": "anthropic", "model": "claude-opus-5-5"},
+                       "vision": {"provider": "anthropic", "model": "claude-opus-5-5"},
+                       "transcribe": {"provider": "openai", "model": "gpt-4o-transcribe"}},
         }),
     },
 ]
@@ -285,14 +315,15 @@ def validate_profile_settings(raw: dict) -> dict:
     for task in MODEL_TASKS:
         spec = merged["models"].get(task) or {}
         provider = spec.get("provider") or "none"
-        if provider not in PROVIDERS:
-            raise ValueError(f"unknown provider for {task}: {provider}")
-        if task == "embed" and provider == "anthropic":
-            raise ValueError("Anthropic does not offer an embeddings API; choose another provider for embeddings")
+        if provider not in TASK_PROVIDERS[task]:
+            if task == "embed" and provider == "anthropic":
+                raise ValueError("Anthropic does not offer an embeddings API; choose another provider for embeddings")
+            raise ValueError(f"{provider} cannot be used for {task}")
         model = str(spec.get("model") or "").strip()[:200]
         if provider != "none" and not model:
             raise ValueError(f"choose a model name for {task}")
         out["models"][task] = {"provider": provider, "model": model}
+    out["readers"] = _validate_readers(merged.get("readers") or {})
     out["thresholds"] = {}
     for key in DEFAULT_PROFILE_SETTINGS["thresholds"]:
         out["thresholds"][key] = _number(key, merged["thresholds"].get(key))
@@ -304,6 +335,28 @@ def validate_profile_settings(raw: dict) -> dict:
         "auto_draft_events": _number("auto_draft_events", drafting.get("auto_draft_events")),
         "auto_draft_min_items": _number("auto_draft_min_items", drafting.get("auto_draft_min_items")),
     }
+    return out
+
+
+def _validate_readers(raw: dict) -> dict:
+    out: dict[str, Any] = {}
+    for reader, allowed in READER_TYPES.items():
+        spec = raw.get(reader) or {}
+        wanted = {str(t).strip().lower().lstrip(".") for t in (spec.get("types") or [])}
+        unknown = wanted - set(allowed)
+        if unknown:
+            raise ValueError(f"the {reader} reader cannot read: {', '.join(sorted(unknown))}")
+        out[reader] = {"enabled": bool(spec.get("enabled", True)), "types": [t for t in allowed if t in wanted]}
+    pages = (raw.get("text") or {}).get("article_pages", "off")
+    if pages not in ARTICLE_PAGE_CHOICES:
+        raise ValueError("article pages must be off or on_request")
+    out["text"]["article_pages"] = pages
+    video = raw.get("video") or {}
+    try:
+        out["video"]["frames"] = max(0, min(8, int(video.get("frames", 3))))
+        out["video"]["max_minutes"] = max(1, min(600, int(video.get("max_minutes", 60))))
+    except (TypeError, ValueError):
+        raise ValueError("video frames and length must be numbers") from None
     return out
 
 

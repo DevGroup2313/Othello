@@ -79,8 +79,8 @@ export async function storyView(main, storyId) {
       return el('div', { class: 'citation' },
         el('div', { class: 'citation-head' }, el('span', { class: 'citation-num' }, `[${c.number}]`),
           el('div', {}, safeLink(c.url, c.headline_translated || c.headline),
-            el('div', { class: 'small muted' }, c.kind === 'social' ? `${c.platform} post by ${c.account_handle || 'unknown'}` : (c.outlet_name || c.outlet || ''),
-              ' · ', fmtTime(c.published_at), c.published_at_approx ? ' (approx.)' : ''))),
+            el('div', { class: 'small muted' }, sourceLine(c), ' · ', fmtTime(c.published_at), c.published_at_approx ? ' (approx.)' : ''),
+            readNote(c))),
         c.private_person ? notice('warn', 'Posted by a private person. Think about their privacy before naming them (M6).') : null,
         el('div', { class: 'form-row' }, field('Verification label', label, c.label !== c.label_suggested
           ? `Othello suggested “${labelName(c.label_suggested)}”: ${c.label_reason || ''}` : c.label_reason), field('Note', note)),
@@ -95,8 +95,8 @@ export async function storyView(main, storyId) {
         }, { small: true })))) : null;
     const available = story.available.map((s) => el('div', { class: 'citation' },
       el('div', {}, safeLink(s.url, s.headline_translated || s.headline)),
-      el('div', { class: 'small muted' }, s.kind === 'social' ? `${s.platform} post by ${s.account_handle || 'unknown'}` : s.outlet,
-        ' · suggested label: ', labelName(s.suggested_label)),
+      el('div', { class: 'small muted' }, sourceLine(s), ' · suggested label: ', labelName(s.suggested_label)),
+      readNote(s),
       s.private_person ? badge('Private person', 'danger') : null,
       el('div', { class: 'actions' }, button('Cite this', async () => {
         if (await attempt(() => api('POST', `/stories/${storyId}/citations`, { item_id: s.id }))) render();
@@ -193,7 +193,7 @@ export async function storyView(main, storyId) {
             el('div', { class: 'actions' }, el('span', { class: 'small' }, 'How was this written?'), methods),
             el('div', { class: 'actions', style: 'margin-top:.5rem' }, saveAngle)),
           card('Draft',
-            aiMode ? el('p', { class: 'small muted' }, 'The model sees only the approved citations (headline, outlet, link, label, note) and your angle.')
+            aiMode ? el('p', { class: 'small muted' }, 'The model sees only the approved citations (headline, outlet, link, label, note, and a short excerpt of any file that was read) and your angle.')
               : notice('info', 'This profile writes drafts by hand. Choose an AI profile in the header to draft with a model.'),
             aiButton, editor, field('Version note', note),
             el('div', { class: 'actions', style: 'margin-top:.5rem' }, saveVersion, runCheck, markChecked),
@@ -216,4 +216,19 @@ async function showCompare(storyId, a, b) {
   modal(`Changes from version ${a} to version ${b}`, el('div', {},
     el('p', { class: 'small muted' }, 'Removed words are struck through; added words are highlighted.'),
     el('div', { class: 'diff' }, diff.parts.map((p) => (p.op === 'same' ? p.text : el(p.op === 'added' ? 'ins' : 'del', { class: p.op }, p.text))))));
+}
+
+function sourceLine(c) {
+  if (c.kind === 'social') return `${c.platform} post by ${c.account_handle || 'unknown'}`;
+  if (c.kind === 'document') return `Added file: ${c.file_name || c.headline || ''}`;
+  return c.outlet_name || c.outlet || '';
+}
+
+// Shows when the readers produced text for a source: the drafting model sees a short excerpt of it,
+// and the citation check compares numbers and quotes with all of it.
+function readNote(c) {
+  if (!c.read_chars) return null;
+  return el('div', { class: 'small' }, badge(c.kind === 'document' ? 'file read' : 'extra text read', 'ok'), ' ',
+    el('span', { class: 'muted' }, `${c.read_chars} characters read. The model sees a short excerpt; the check uses all of it. `),
+    el('a', { href: `#/items?view=files&item=${c.item_id || c.id}` }, 'See what was read'));
 }

@@ -189,7 +189,7 @@ def test_anthropic_refusal_and_offline():
     with pytest.raises(ModelBlocked):
         AnthropicProvider(api_key="k", offline=True, client=fake).chat(model="claude-opus-5-5", system="s", user="u")
     assert fake.kwargs is None
-    with pytest.raises(ModelBlocked, match="ANTHROPIC_API_KEY"):
+    with pytest.raises(ModelBlocked, match="No Anthropic API key"):
         AnthropicProvider(api_key=None, offline=False).chat(model="claude-opus-5-5", system="s", user="u")
 
 

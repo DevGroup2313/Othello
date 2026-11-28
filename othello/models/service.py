@@ -6,6 +6,7 @@ from __future__ import annotations
 import sqlite3
 import time
 from datetime import datetime, timezone
+from pathlib import Path
 from typing import Callable
 
 from ..db import scalar, tx
@@ -15,6 +16,8 @@ from . import ChatResult, EmbedResult, ModelBlocked, ModelError, ModelRefusal
 from .keys import get_api_key
 from .pricing import estimate_cost
 from .providers import AnthropicProvider, GeminiProvider, OllamaProvider, OpenAICompatProvider, Provider
+from . import transcribe
+from .transcribe import OpenAITranscriber, TranscriptResult, Transcriber, WhisperLocal
 
 PROVIDER_LABELS = {
     "ollama": "Ollama (local)",
@@ -22,6 +25,7 @@ PROVIDER_LABELS = {
     "anthropic": "Claude API (Anthropic)",
     "gemini": "Gemini API (Google)",
     "openai": "OpenAI API",
+    "whisper_local": "Local speech model (faster-whisper)",
     "none": "No model (do this step by hand)",
 }
 
@@ -29,16 +33,20 @@ PROVIDER_LABELS = {
 # Users can type any other model name their provider offers.
 MODEL_SUGGESTIONS = {
     "ollama": {"chat": ["qwen3:8b", "qwen3:4b", "qwen3:1.7b", "gemma4:e4b", "gemma4:12b"],
-               "embed": ["bge-m3", "embeddinggemma"]},
-    "openai_compat": {"chat": [], "embed": []},
+               "embed": ["bge-m3", "embeddinggemma"],
+               "vision": ["qwen3-vl:8b", "qwen3-vl:4b", "qwen2.5vl:7b", "gemma4:e4b", "moondream"]},
+    "openai_compat": {"chat": [], "embed": [], "vision": []},
     "anthropic": {"chat": ["claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5", "claude-fable-5-2"],
-                  "embed": []},
+                  "embed": [], "vision": ["claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5"]},
     "gemini": {"chat": ["gemini-3.8-flash", "gemini-3.5-flash-lite"],
-               "embed": ["gemini-embedding-001"]},
-    "openai": {"chat": ["gpt-6.2-astra", "gpt-5.6"], "embed": ["text-embedding-3-small"]},
+               "embed": ["gemini-embedding-001"], "vision": ["gemini-3.8-flash", "gemini-3.5-flash-lite"]},
+    "openai": {"chat": ["gpt-6.2-astra", "gpt-5.6"], "embed": ["text-embedding-3-small"],
+               "vision": ["gpt-6.2-astra"], "transcribe": ["gpt-4o-transcribe", "whisper-1"]},
+    "whisper_local": {"transcribe": ["small", "base", "medium", "large-v3", "tiny"]},
 }
 
 ProviderFactory = Callable[[sqlite3.Connection, str], Provider]
+TranscriberFactory = Callable[[sqlite3.Connection, str, str], Transcriber]
 
 
 def build_provider(conn: sqlite3.Connection, name: str) -> Provider:
@@ -59,6 +67,15 @@ def build_provider(conn: sqlite3.Connection, name: str) -> Provider:
     if name == "gemini":
         return GeminiProvider(api_key=get_api_key("gemini", conn), offline=offline)
     raise ModelBlocked("No model is chosen for this step. Choose one in your profile, or do the step by hand.")
+
+
+def build_transcriber(conn: sqlite3.Connection, name: str, model: str) -> Transcriber:
+    offline = is_offline(conn)
+    if name == "whisper_local":
+        return WhisperLocal(model, offline=offline)
+    if name == "openai":
+        return OpenAITranscriber(model, api_key=get_api_key("openai", conn), offline=offline)
+    raise ModelBlocked("No speech model is chosen for videos. Choose one in your profile, or transcribe by hand.")
 
 
 def month_start_iso() -> str:
@@ -83,12 +100,14 @@ class ModelService:
     """One per stage run. Caches provider connections and closes them at the end."""
 
     def __init__(self, conn: sqlite3.Connection, *, user: dict | None = None, run_id: int | None = None,
-                 factory: ProviderFactory | None = None):
+                 factory: ProviderFactory | None = None, transcriber_factory: TranscriberFactory | None = None):
         self.conn = conn
         self.user = user
         self.run_id = run_id
         self.factory = factory or build_provider
+        self.transcriber_factory = transcriber_factory or build_transcriber
         self._providers: dict[str, Provider] = {}
+        self._transcribers: dict[tuple, Transcriber] = {}
 
     def __enter__(self) -> "ModelService":
         return self
@@ -97,12 +116,13 @@ class ModelService:
         self.close()
 
     def close(self) -> None:
-        for provider in self._providers.values():
+        for provider in [*self._providers.values(), *self._transcribers.values()]:
             try:
                 provider.close()
             except Exception:  # closing must never mask the real error
                 pass
         self._providers.clear()
+        self._transcribers.clear()
 
     def provider(self, name: str) -> Provider:
         if name not in self._providers:
@@ -141,6 +161,47 @@ class ModelService:
                                             started=started, result=result)
         return result
 
+    def vision(self, spec: dict, *, prompt: str, images: list[bytes], max_tokens: int | None = None) -> ChatResult:
+        """Ask a vision model about JPEG pictures. The prompt is recorded; the pictures are not."""
+        name, model = spec.get("provider") or "none", spec.get("model") or ""
+        record = f"USER:\n{prompt}\n[{len(images)} picture(s), {sum(len(i) for i in images)} bytes, not stored]"
+        started = time.monotonic()
+        provider: Provider | None = None
+        try:
+            provider = self.provider(name)
+            self._check_cap(provider)
+            result = provider.vision(model=model, prompt=prompt, images=images, max_tokens=max_tokens)
+        except ModelError as exc:
+            self._record("vision", name, model, provider, record, {"pictures": len(images)}, status=_status(exc),
+                         error=str(exc), started=started)
+            raise
+        result.model_call_id = self._record("vision", name, model, provider, record, {"pictures": len(images)},
+                                            status="ok", started=started, result=result)
+        return result
+
+    def transcribe(self, spec: dict, path: str, *, language: str | None = None) -> TranscriptResult:
+        name, model = spec.get("provider") or "none", spec.get("model") or ""
+        record = f"Speech from the file {Path(path).name} (the sound itself is not stored)"
+        started = time.monotonic()
+        transcriber: Transcriber | None = None
+        try:
+            key = (name, model)
+            if key not in self._transcribers:
+                self._transcribers[key] = self.transcriber_factory(self.conn, name, model)
+            transcriber = self._transcribers[key]
+            self._check_cap(transcriber)  # type: ignore[arg-type]
+            result = transcriber.transcribe(path, language=language)
+        except ModelError as exc:
+            self._record("transcribe", name, model, transcriber, record, {}, status=_status(exc), error=str(exc),
+                         started=started)
+            raise
+        chat_like = ChatResult(text=result.text, model=result.model or model, model_version=result.model_version,
+                               input_tokens=result.input_tokens, output_tokens=result.output_tokens)
+        result.model_call_id = self._record("transcribe", name, model, transcriber, record,
+                                            {"duration_seconds": result.duration}, status="ok", started=started,
+                                            result=chat_like)
+        return result
+
     def embed(self, spec: dict, texts: list[str]) -> EmbedResult:
         name, model = spec.get("provider") or "none", spec.get("model") or ""
         prompt = f"{len(texts)} texts for embedding"
@@ -160,7 +221,7 @@ class ModelService:
 
     def _record(self, task, name, model, provider, prompt, params, *, status, started, error=None,
                 result: ChatResult | None = None, embed: EmbedResult | None = None) -> int:
-        is_local = bool(provider.is_local) if provider is not None else name in ("ollama", "openai_compat")
+        is_local = bool(provider.is_local) if provider is not None else name in ("ollama", "openai_compat", "whisper_local")
         input_tokens = (result.input_tokens if result else embed.input_tokens if embed else None)
         output_tokens = result.output_tokens if result else None
         served = (result.model if result else embed.model if embed else model) or model
@@ -216,4 +277,5 @@ def provider_status(conn: sqlite3.Connection) -> dict:
             reason = "No API key. An admin can add one in Settings."
         status[name] = {"available": configured and not offline, "error": reason,
                         "models": MODEL_SUGGESTIONS[name]["chat"] + MODEL_SUGGESTIONS[name]["embed"]}
+    status["whisper_local"] = transcribe.local_status()
     return status

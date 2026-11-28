@@ -165,24 +165,32 @@ function socialCard(event, render) {
   const search = el('input', { type: 'search', placeholder: 'Find a post by words or account' });
   const results = el('div');
   search.addEventListener('change', async () => {
-    const data = await attempt(() => api('GET', `/items?kind=social&limit=20&q=${encodeURIComponent(search.value)}`));
-    if (!data) return;
+    const q = encodeURIComponent(search.value);
+    const [posts, files] = await Promise.all([attempt(() => api('GET', `/items?kind=social&limit=20&q=${q}`)),
+      attempt(() => api('GET', `/items?kind=document&limit=20&q=${q}`))]);
+    if (!posts || !files) return;
     results.replaceChildren(table([
-      { title: 'Post', render: (p) => el('div', {}, el('strong', {}, `${p.platform} ${p.account_handle || ''}`), el('div', { class: 'small' }, (p.caption || p.headline || '').slice(0, 160))) },
+      { title: 'Post or file', render: (p) => el('div', {}, p.kind === 'document' ? [badge('added file', 'info'), ' ', el('strong', {}, p.headline || '')]
+        : el('strong', {}, `${p.platform} ${p.account_handle || ''}`), el('div', { class: 'small' }, p.kind === 'document' ? '' : (p.caption || p.headline || '').slice(0, 160))) },
       { title: '', render: (p) => button('Attach', async () => {
         if (await attempt(() => api('POST', `/events/${event.id}/social`, { item_id: p.id }), 'Post attached.')) render(); }, { small: true }) },
-    ], data.items, { empty: 'No posts found.' }));
+    ], [...posts.items, ...files.items], { empty: 'No posts or files found.' }));
   });
-  return card(`Social media posts (${posts.length})`,
-    el('p', { class: 'small muted' }, 'Stage 4 ranks imported posts by shared entities, shared words (caption and transcript) and closeness in time. ',
-      'Open a post to see it on its platform; Othello keeps only the link and text.'),
+  return card(`Social media posts and added files (${posts.length})`,
+    el('p', { class: 'small muted' }, 'Stage 4 ranks imported posts and added files by shared entities, shared words (caption, transcript and ',
+      'what the readers found) and closeness in time. Open a post to see it on its platform; Othello keeps only the link and text.'),
     table([
       { title: 'Post', render: (p) => el('div', {},
-        el('div', {}, badge(p.platform || 'post', 'purple'), ' ', el('strong', {}, p.account_handle || 'unknown account'), ' ',
-          p.account_is_public === 0 ? badge('Private person: take care', 'danger') : p.account_is_public === 1 ? badge('Public figure', 'info') : null),
-        el('div', { class: 'small' }, (p.caption || p.headline || '').slice(0, 240)),
+        p.kind === 'document'
+          ? el('div', {}, badge('added file', 'info'), ' ', el('strong', {}, p.file_name || p.headline || 'file'))
+          : el('div', {}, badge(p.platform || 'post', 'purple'), ' ', el('strong', {}, p.account_handle || 'unknown account'), ' ',
+            p.account_is_public === 0 ? badge('Private person: take care', 'danger') : p.account_is_public === 1 ? badge('Public figure', 'info') : null,
+            p.file_name ? [' ', badge('file read', 'ok')] : null),
+        el('div', { class: 'small' }, (p.kind === 'document' ? p.headline : (p.caption || p.headline || '')).slice(0, 240)),
         p.transcript ? el('div', { class: 'small muted' }, `Transcript: ${p.transcript.slice(0, 200)}${p.transcript.length > 200 ? '…' : ''}`) : null,
-        el('div', { class: 'small' }, safeLink(p.url, 'Open the post ↗'), ` · ${fmtTime(p.published_at)}`)) },
+        p.read_excerpt && !p.transcript ? el('div', { class: 'small muted' }, `What was read: ${p.read_excerpt.slice(0, 200)}${p.read_excerpt.length > 200 ? '…' : ''}`) : null,
+        el('div', { class: 'small' }, p.kind === 'document' ? el('a', { href: `#/items?view=files&item=${p.id}` }, 'See what was read')
+          : safeLink(p.url, 'Open the post ↗'), ` · ${fmtTime(p.published_at)}`)) },
       { title: 'Score', render: (p) => el('div', { class: 'small' }, p.method === 'manual' ? 'Added by hand' : `${Math.round(p.score * 100)}%`,
         p.method === 'manual' ? null : el('div', { class: 'muted' }, `entities ${Math.round(p.score_entities * 100)}%, words ${Math.round(p.score_words * 100)}%, time ${Math.round(p.score_time * 100)}%`)) },
       { title: 'Status', render: (p) => matchBadge(p.match_status) },

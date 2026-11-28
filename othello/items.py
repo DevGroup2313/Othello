@@ -17,18 +17,20 @@ FILTERS = {
     "unassigned": ("i.kind = 'article' AND NOT EXISTS (SELECT 1 FROM event_items ei JOIN events e ON e.id = ei.event_id"
                    " WHERE ei.item_id = i.id AND ei.status IN ('candidate', 'accepted') AND e.status = 'open')"),
     "private_accounts": "i.kind = 'social' AND i.account_is_public = 0",
-    "unattached_posts": ("i.kind = 'social' AND NOT EXISTS (SELECT 1 FROM social_candidates sc WHERE sc.item_id = i.id"
-                         " AND sc.status != 'rejected')"),
+    "unattached_posts": ("i.kind IN ('social', 'document') AND NOT EXISTS (SELECT 1 FROM social_candidates sc"
+                         " WHERE sc.item_id = i.id AND sc.status != 'rejected')"),
 }
 
-SELECT = ("SELECT i.*, o.domain AS outlet, o.name AS outlet_name, o.owner_group, s.name AS source_name"
-          " FROM items i LEFT JOIN outlets o ON o.id = i.outlet_id LEFT JOIN sources s ON s.id = i.source_id")
+SELECT = ("SELECT i.*, o.domain AS outlet, o.name AS outlet_name, o.owner_group, s.name AS source_name,"
+          " (SELECT COUNT(*) FROM readings r WHERE r.item_id = i.id AND r.status = 'done') AS readings_done,"
+          " (SELECT COUNT(*) FROM readings r WHERE r.item_id = i.id AND r.status IN ('pending', 'waiting', 'failed'))"
+          " AS readings_open FROM items i LEFT JOIN outlets o ON o.id = i.outlet_id LEFT JOIN sources s ON s.id = i.source_id")
 
 
 def list_items(conn: sqlite3.Connection, *, kind: str | None = None, view: str | None = None, q: str | None = None,
                source_id: int | None = None, limit: int = 100, offset: int = 0) -> dict:
     clauses, params = [], []
-    if kind in ("article", "social"):
+    if kind in ("article", "social", "document"):
         clauses.append("i.kind = ?")
         params.append(kind)
     if view:

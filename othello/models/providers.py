@@ -11,6 +11,7 @@ Request and response shapes follow each provider's current documentation:
 
 from __future__ import annotations
 
+import base64
 from urllib.parse import urlsplit
 
 import httpx
@@ -63,6 +64,10 @@ class Provider:
 
     def embed(self, *, model: str, texts: list[str]) -> EmbedResult:
         raise ModelError(f"{self.label} cannot make embeddings. Choose another provider for embeddings.")
+
+    def vision(self, *, model: str, prompt: str, images: list[bytes], max_tokens: int | None = None) -> ChatResult:
+        """Answer a prompt about one or more JPEG pictures."""
+        raise ModelError(f"{self.label} cannot read pictures. Choose another provider for pictures.")
 
     def list_models(self) -> list[str]:
         return []
@@ -140,6 +145,9 @@ class OllamaProvider(HttpProvider):
         }
         if json_schema:
             body["format"] = json_schema
+        return self._chat(body, model)
+
+    def _chat(self, body: dict, model: str) -> ChatResult:
         try:
             data = self._request("POST", f"{self.base_url}/api/chat", json_body=body)
         except ModelError as exc:
@@ -156,6 +164,15 @@ class OllamaProvider(HttpProvider):
             output_tokens=data.get("eval_count"),
             meta={"done_reason": data.get("done_reason")},
         )
+
+    def vision(self, *, model, prompt, images, max_tokens=None):
+        options: dict = {"num_ctx": self.num_ctx}
+        if max_tokens:
+            options["num_predict"] = max_tokens
+        body = {"model": model, "stream": False, "think": False, "options": options,
+                "messages": [{"role": "user", "content": prompt,
+                              "images": [base64.b64encode(i).decode("ascii") for i in images]}]}
+        return self._chat(body, model)
 
     def embed(self, *, model, texts):
         data = self._request("POST", f"{self.base_url}/api/embed", json_body={"model": model, "input": texts})
@@ -181,8 +198,7 @@ class OpenAICompatProvider(HttpProvider):
         self.name = name
         self.label = "OpenAI" if self.official else "the OpenAI-compatible server"
         if self.official and not api_key:
-            raise ModelBlocked("No OpenAI API key is set. Add OPENAI_API_KEY to the .env file in your "
-                               "Othello data folder.")
+            raise ModelBlocked("No OpenAI API key is set. An admin can add one in Settings, under API keys.")
 
     def _headers(self) -> dict:
         return {"Authorization": f"Bearer {self.api_key}"} if self.api_key else {}
@@ -219,6 +235,23 @@ class OpenAICompatProvider(HttpProvider):
             meta={"finish_reason": choice.get("finish_reason")},
         )
 
+    def vision(self, *, model, prompt, images, max_tokens=None):
+        content = [{"type": "text", "text": prompt}] + [
+            {"type": "image_url", "image_url": {"url": "data:image/jpeg;base64," + base64.b64encode(i).decode("ascii")}}
+            for i in images]
+        body: dict = {"model": model, "messages": [{"role": "user", "content": content}]}
+        if max_tokens:
+            body["max_completion_tokens" if self.official else "max_tokens"] = max_tokens
+        data = self._request("POST", f"{self.base_url}/chat/completions", json_body=body, headers=self._headers())
+        choice = (data.get("choices") or [{}])[0]
+        message = choice.get("message") or {}
+        if message.get("refusal"):
+            raise ModelRefusal(f"The model declined: {message['refusal']}")
+        usage = data.get("usage") or {}
+        return ChatResult(text=strip_thinking(message.get("content") or ""), model=data.get("model") or model,
+                          model_version=data.get("system_fingerprint") or data.get("model"),
+                          input_tokens=usage.get("prompt_tokens"), output_tokens=usage.get("completion_tokens"))
+
     def embed(self, *, model, texts):
         data = self._request("POST", f"{self.base_url}/embeddings", json_body={"model": model, "input": texts},
                              headers=self._headers())
@@ -249,8 +282,7 @@ class AnthropicProvider(Provider):
     def _sdk(self):
         if self._client is None:
             if not self.api_key:
-                raise ModelBlocked("No Anthropic API key is set. Add ANTHROPIC_API_KEY to the .env file in "
-                                   "your Othello data folder.")
+                raise ModelBlocked("No Anthropic API key is set. An admin can add one in Settings, under API keys.")
             try:
                 import anthropic
             except ImportError as exc:
@@ -261,26 +293,39 @@ class AnthropicProvider(Provider):
     def chat(self, *, model, system, user, json_schema=None, temperature=None, max_tokens=None, effort=None):
         if self.offline:
             raise ModelBlocked("Offline mode is on, so the Claude API was not called.")
-        import anthropic
-
-        client = self._sdk()
         output_config: dict = {"effort": effort or "medium"}
         if json_schema:
             output_config["format"] = {"type": "json_schema", "schema": json_schema}
+        return self._call(model=model, system=system, content=user, output_config=output_config, max_tokens=max_tokens)
+
+    def vision(self, *, model, prompt, images, max_tokens=None):
+        if self.offline:
+            raise ModelBlocked("Offline mode is on, so the Claude API was not called.")
+        content = [{"type": "image", "source": {"type": "base64", "media_type": "image/jpeg",
+                                                "data": base64.b64encode(i).decode("ascii")}} for i in images]
+        content.append({"type": "text", "text": prompt})
+        return self._call(model=model, system=None, content=content, output_config={"effort": "medium"},
+                          max_tokens=max_tokens)
+
+    def _call(self, *, model, system, content, output_config, max_tokens):
+        import anthropic
+
+        client = self._sdk()
+        extra = {"system": system} if system else {}
         try:
             # Server-side fallback: if the model declines for policy reasons, the API retries on
             # the model's default fallback. Models without fallback support simply run alone.
             response = client.beta.messages.create(
                 model=model,
                 max_tokens=max_tokens or 16000,
-                system=system,
-                messages=[{"role": "user", "content": user}],
+                messages=[{"role": "user", "content": content}],
+                **extra,
                 output_config=output_config,
                 betas=[self.FALLBACK_BETA],
                 fallbacks="default",
             )
         except anthropic.AuthenticationError as exc:
-            raise ModelBlocked("The Anthropic API key was rejected. Check ANTHROPIC_API_KEY.") from exc
+            raise ModelBlocked("The Anthropic API key was rejected. Check the key in Settings, under API keys.") from exc
         except anthropic.PermissionDeniedError as exc:
             raise ModelError(f"The Anthropic API key is not allowed to do this: {exc.message}") from exc
         except anthropic.NotFoundError as exc:
@@ -321,8 +366,7 @@ class GeminiProvider(HttpProvider):
 
     def _headers(self) -> dict:
         if not self.api_key:
-            raise ModelBlocked("No Gemini API key is set. Add GEMINI_API_KEY to the .env file in your "
-                               "Othello data folder.")
+            raise ModelBlocked("No Gemini API key is set. An admin can add one in Settings, under API keys.")
         return {"x-goog-api-key": self.api_key}
 
     def chat(self, *, model, system, user, json_schema=None, temperature=None, max_tokens=None, effort=None):
@@ -347,6 +391,25 @@ class GeminiProvider(HttpProvider):
         text = "".join(p.get("text", "") for p in parts if not p.get("thought"))
         if not text.strip() and candidates[0].get("finishReason") in ("SAFETY", "PROHIBITED_CONTENT", "BLOCKLIST"):
             raise ModelRefusal(f"Gemini declined this request ({candidates[0].get('finishReason')}).")
+        usage = data.get("usageMetadata") or {}
+        output = (usage.get("candidatesTokenCount") or 0) + (usage.get("thoughtsTokenCount") or 0)
+        return ChatResult(text=strip_thinking(text), model=model, model_version=data.get("modelVersion"),
+                          input_tokens=usage.get("promptTokenCount"), output_tokens=output or None)
+
+    def vision(self, *, model, prompt, images, max_tokens=None):
+        parts = [{"inlineData": {"mimeType": "image/jpeg", "data": base64.b64encode(i).decode("ascii")}} for i in images]
+        parts.append({"text": prompt})
+        body: dict = {"contents": [{"role": "user", "parts": parts}]}
+        if max_tokens:
+            body["generationConfig"] = {"maxOutputTokens": max_tokens}
+        data = self._request("POST", f"{self.BASE_URL}/models/{model}:generateContent", json_body=body,
+                             headers=self._headers())
+        candidates = data.get("candidates") or []
+        if not candidates:
+            reason = (data.get("promptFeedback") or {}).get("blockReason")
+            raise ModelRefusal("Gemini returned no answer" + (f" (blocked: {reason})." if reason else "."))
+        text = "".join(p.get("text", "") for p in (candidates[0].get("content") or {}).get("parts") or []
+                       if not p.get("thought"))
         usage = data.get("usageMetadata") or {}
         output = (usage.get("candidatesTokenCount") or 0) + (usage.get("thoughtsTokenCount") or 0)
         return ChatResult(text=strip_thinking(text), model=model, model_version=data.get("modelVersion"),

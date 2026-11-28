@@ -105,8 +105,9 @@ def test_pipeline_pauses_at_checkpoints_and_continues(env):
     job = client.get(f"/api/jobs/{job['id']}").json()
     assert job["status"] == "done" and "check" in job["message"]
     overview = client.get("/api/pipeline").json()
-    assert [s["key"] for s in overview["stages"]][0] == "collection"
-    assert overview["stages"][3]["mode"] == "manual"
+    assert [s["key"] for s in overview["stages"]][:2] == ["collection", "reading"]
+    modes = {s["key"]: s["mode"] for s in overview["stages"]}
+    assert modes["entities"] == "manual" and modes["reading"] == "auto"
 
 
 def test_story_workflow_through_the_api(env):

@@ -27,7 +27,7 @@ from .independence import LABELS, source_groups, suggest_label
 from .languages import language_name
 from .models import ModelError
 from .models.service import ModelService
-from .text import normalize_text
+from .text import keywords, normalize_text
 from .util import now_iso
 
 INPUT_METHODS = ("typed", "dictated", "mixed")
@@ -51,6 +51,8 @@ def citations(conn: sqlite3.Connection, story_id: int, *, include_removed: bool 
         conn,
         "SELECT c.*, i.kind, i.url, i.headline, i.headline_translated, i.language, i.published_at,"
         " i.published_at_approx, i.platform, i.account_handle, i.account_is_public, i.caption, i.transcript,"
+        " (SELECT COALESCE(SUM(length(r.text)), 0) FROM readings r WHERE r.item_id = i.id AND r.status = 'done') AS read_chars,"
+        " (SELECT r.file_name FROM readings r WHERE r.item_id = i.id AND r.file_name IS NOT NULL ORDER BY r.id LIMIT 1) AS file_name,"
         " o.domain AS outlet, o.name AS outlet_name, o.owner_group FROM story_citations c"
         " JOIN items i ON i.id = c.item_id LEFT JOIN outlets o ON o.id = i.outlet_id"
         " WHERE c.story_id = ? ORDER BY c.number", (story_id,))
@@ -88,16 +90,35 @@ def get_story(conn: sqlite3.Connection, story_id: int, user: dict) -> dict:
     return story
 
 
+_READ_COLUMNS = ("(SELECT COALESCE(SUM(length(r.text)), 0) FROM readings r WHERE r.item_id = i.id AND r.status = 'done')"
+                 " AS read_chars, (SELECT r.file_name FROM readings r WHERE r.item_id = i.id AND r.file_name IS NOT NULL"
+                 " ORDER BY r.id LIMIT 1) AS file_name")
+
+
+def with_readings(conn: sqlite3.Connection, story: dict, cites: list[dict]) -> list[dict]:
+    """Attach what the readers extracted: the full text (for the check) and a short excerpt (for the model)."""
+    from .reading import excerpt, readings_text
+
+    texts = readings_text(conn, [c["item_id"] for c in cites])
+    event_title = scalar(conn, "SELECT title FROM events WHERE id = ?", (story["event_id"],)) or ""
+    focus = set(keywords(f"{event_title} {story.get('angle_notes') or ''}"))
+    for c in cites:
+        text = texts.get(c["item_id"], "")
+        c["read_text"] = text
+        c["excerpt"] = excerpt(text, focus | set(keywords(c.get("headline_translated") or c.get("headline") or ""))) if text else ""
+    return cites
+
+
 def available_sources(conn: sqlite3.Connection, event_id: int) -> list[dict]:
     """Accepted articles and posts of the event: what a story may cite."""
     rows = all_rows(
         conn,
         "SELECT i.id, i.kind, i.url, i.headline, i.headline_translated, i.published_at, i.platform, i.account_handle,"
-        " i.account_is_public, o.domain AS outlet FROM event_items ei JOIN items i ON i.id = ei.item_id"
+        " i.account_is_public, o.domain AS outlet, " + _READ_COLUMNS + " FROM event_items ei JOIN items i ON i.id = ei.item_id"
         " LEFT JOIN outlets o ON o.id = i.outlet_id WHERE ei.event_id = ? AND ei.status = 'accepted'"
         " UNION ALL "
         "SELECT i.id, i.kind, i.url, i.headline, i.headline_translated, i.published_at, i.platform, i.account_handle,"
-        " i.account_is_public, o.domain AS outlet FROM social_candidates sc JOIN items i ON i.id = sc.item_id"
+        " i.account_is_public, o.domain AS outlet, " + _READ_COLUMNS + " FROM social_candidates sc JOIN items i ON i.id = sc.item_id"
         " LEFT JOIN outlets o ON o.id = i.outlet_id WHERE sc.event_id = ? AND sc.status = 'accepted'",
         (event_id, event_id))
     for row in rows:
@@ -249,7 +270,8 @@ def build_draft_prompt(story: dict, cites: list[dict], settings: dict) -> tuple[
     drafting = settings.get("drafting") or {}
     rules = [
         "Use only the facts in the numbered citations and the writer's notes below. Each citation gives a "
-        "headline, the outlet, a link and a verification label; you have not seen the articles themselves.",
+        "headline, the source, a link, a verification label and sometimes a short excerpt of what was read from the "
+        "source (a document, a transcript or a picture description). You have not seen anything else.",
         "End every sentence that states a fact with the numbers of the citations that support it in square "
         "brackets, for example [1] or [2][3].",
         "Do not invent names, numbers, dates, quotes or details. If something is not known, leave it out or say "
@@ -280,6 +302,8 @@ def build_draft_prompt(story: dict, cites: list[dict], settings: dict) -> tuple[
                 lines.append(f"    Caption: {c['caption'][:600]}")
             if c.get("transcript"):
                 lines.append(f"    Transcript excerpt: {c['transcript'][:800]}")
+        elif c["kind"] == "document":
+            lines.append(f"    Source: a file a person added ({c.get('file_name') or 'file'})")
         else:
             lines.append(f"    Outlet: {c['outlet_name'] or c['outlet'] or 'unknown outlet'}")
         when = c["published_at"] or "unknown"
@@ -288,6 +312,8 @@ def build_draft_prompt(story: dict, cites: list[dict], settings: dict) -> tuple[
         lines.append(f"    Label: {LABELS[c['label']]}")
         if c["note"]:
             lines.append(f"    Editor's note: {c['note']}")
+        if c.get("excerpt"):
+            lines.append(f"    What was read from it (excerpt, may be partial): {c['excerpt']}")
     lines += ["", "Writer's angle and notes:", story["angle_notes"].strip() or "(none given: write a neutral, factual "
               "summary of what the citations report)", "", "Write the draft now."]
     return system, "\n".join(lines)
@@ -302,7 +328,7 @@ def generate_draft(conn: sqlite3.Connection, *, user: dict, story_id: int, profi
     spec = settings["models"]["draft"]
     if spec.get("provider") in (None, "", "none"):
         raise ValueError("No drafting model is chosen in this profile.")
-    cites = citations(conn, story_id, include_removed=False)
+    cites = with_readings(conn, story, citations(conn, story_id, include_removed=False))
     if not cites:
         raise ValueError("Approve at least one citation before drafting.")
     system, user_text = build_draft_prompt(story, cites, settings)
@@ -356,7 +382,7 @@ def save_version(conn: sqlite3.Connection, *, user: dict, story_id: int, body: s
     ai_history = bool(scalar(conn, "SELECT COUNT(*) FROM story_versions WHERE story_id = ? AND method != 'manual'",
                              (story_id,)))
     method = "ai_edited" if ai_history else "manual"
-    check = citation_check(text, citations(conn, story_id, include_removed=False), story["angle_notes"],
+    check = citation_check(text, with_readings(conn, story, citations(conn, story_id, include_removed=False)), story["angle_notes"],
                            working_language)
     version = _save_version(conn, user=user, story_id=story_id, body=text, method=method, check=check, note=note)
     audit.record(conn, stage="drafting", action="draft_saved", user=user, target_type="story", target_id=story_id,
@@ -371,7 +397,8 @@ def restore_version(conn: sqlite3.Connection, *, user: dict, story_id: int, vers
     old = one(conn, "SELECT * FROM story_versions WHERE id = ? AND story_id = ?", (version_id, story_id))
     if old is None:
         raise LookupError("version not found")
-    check = citation_check(old["body"], citations(conn, story_id, include_removed=False), story["angle_notes"],
+    check = citation_check(old["body"], with_readings(conn, story, citations(conn, story_id, include_removed=False)),
+                           story["angle_notes"],
                            working_language)
     version = _save_version(conn, user=user, story_id=story_id, body=old["body"], method=old["method"], check=check,
                             model_call_id=old["model_call_id"], note=f"Restored from version {old['version_no']}")
@@ -439,7 +466,7 @@ def citation_check(body: str, cites: list[dict], angle: str = "", working_langua
     approved = {c["number"]: c for c in cites if c.get("status", "approved") == "approved"}
     source_text = " ".join(filter(None, [angle] + [
         " ".join(filter(None, [c.get("headline"), c.get("headline_translated"), c.get("caption"), c.get("transcript"),
-                               c.get("note")])) for c in approved.values()]))
+                               c.get("note"), c.get("read_text")])) for c in approved.values()]))
     source_norm = normalize_text(source_text)
     source_numbers = _numbers(source_text)
     errors, warnings, info = [], [], []
@@ -494,7 +521,8 @@ def run_check(conn: sqlite3.Connection, *, user: dict, story_id: int, body: str 
         current = one(conn, "SELECT body FROM story_versions WHERE id = ?", (story["current_version_id"],)) \
             if story["current_version_id"] else None
         body = current["body"] if current else ""
-    return citation_check(body, citations(conn, story_id, include_removed=False), story["angle_notes"], working_language)
+    return citation_check(body, with_readings(conn, story, citations(conn, story_id, include_removed=False)),
+                          story["angle_notes"], working_language)
 
 
 def mark_checked(conn: sqlite3.Connection, *, user: dict, story_id: int, working_language: str | None = None) -> dict:
@@ -574,7 +602,8 @@ def export_story(conn: sqlite3.Connection, *, user: dict, story_id: int, fmt: st
                "supported by the sources listed below.") if ai_models else ""
     source_lines = []
     for c in cites:
-        outlet = c["outlet_name"] or c["outlet"] or c["platform"] or "source"
+        outlet = (f"File: {c.get('file_name') or 'added file'}" if c["kind"] == "document"
+                  else c["outlet_name"] or c["outlet"] or c["platform"] or "source")
         when = (c["published_at"] or "")[:16].replace("T", " ")
         approx = " (approximate)" if c["published_at_approx"] else ""
         title = c["headline_translated"] or c["headline"]
@@ -589,7 +618,8 @@ def export_story(conn: sqlite3.Connection, *, user: dict, story_id: int, fmt: st
             parts.append(f"> {ai_note}")
         parts += ["", body, "", "## Sources", ""]
         for s in source_lines:
-            parts.append(f"{s['n']}. **{s['label']}**: {s['outlet']}, [{s['title']}]({s['url']}), {s['when']}")
+            link = f"[{s['title']}]({s['url']})" if str(s["url"]).startswith("http") else s["title"]
+            parts.append(f"{s['n']}. **{s['label']}**: {s['outlet']}, {link}, {s['when']}")
             if s["original"]:
                 parts.append(f"   Original headline: {s['original']}")
             if s["note"]:
