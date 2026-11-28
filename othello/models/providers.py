@@ -36,6 +36,21 @@ def _error_text(response: httpx.Response) -> str:
     return str(data)[:300]
 
 
+def check_vectors(vectors: list, expected: int, label: str) -> list[list[float]]:
+    """Each text must get one flat list of numbers, and all lists must be the same length."""
+    if len(vectors) != expected:
+        raise ModelError(f"{label} returned a different number of embeddings than texts sent.")
+    clean = []
+    for vec in vectors:
+        if not isinstance(vec, list) or not vec or not all(isinstance(x, (int, float)) for x in vec):
+            raise ModelError(f"{label} returned one vector per word instead of one per headline. Choose an "
+                             "embedding model (for example bge-m3), or turn on pooling in the server.")
+        clean.append(vec)
+    if len({len(v) for v in clean}) > 1:
+        raise ModelError(f"{label} returned embeddings of different lengths.")
+    return clean
+
+
 class Provider:
     name = "base"
     label = "model provider"
@@ -144,9 +159,7 @@ class OllamaProvider(HttpProvider):
 
     def embed(self, *, model, texts):
         data = self._request("POST", f"{self.base_url}/api/embed", json_body={"model": model, "input": texts})
-        vectors = data.get("embeddings") or []
-        if len(vectors) != len(texts):
-            raise ModelError("Ollama returned a different number of embeddings than texts sent.")
+        vectors = check_vectors(data.get("embeddings") or [], len(texts), "Ollama")
         return EmbedResult(vectors=vectors, model=data.get("model") or model,
                            model_version=self._version(model), input_tokens=data.get("prompt_eval_count"))
 
@@ -210,9 +223,7 @@ class OpenAICompatProvider(HttpProvider):
         data = self._request("POST", f"{self.base_url}/embeddings", json_body={"model": model, "input": texts},
                              headers=self._headers())
         rows = sorted(data.get("data") or [], key=lambda d: d.get("index", 0))
-        vectors = [row.get("embedding") or [] for row in rows]
-        if len(vectors) != len(texts):
-            raise ModelError("The server returned a different number of embeddings than texts sent.")
+        vectors = check_vectors([row.get("embedding") or [] for row in rows], len(texts), "The server")
         usage = data.get("usage") or {}
         return EmbedResult(vectors=vectors, model=data.get("model") or model, model_version=data.get("model"),
                            input_tokens=usage.get("prompt_tokens"))
@@ -345,7 +356,5 @@ class GeminiProvider(HttpProvider):
         body = {"requests": [{"model": f"models/{model}", "content": {"parts": [{"text": t}]}} for t in texts]}
         data = self._request("POST", f"{self.BASE_URL}/models/{model}:batchEmbedContents", json_body=body,
                              headers=self._headers())
-        vectors = [e.get("values") or [] for e in data.get("embeddings") or []]
-        if len(vectors) != len(texts):
-            raise ModelError("Gemini returned a different number of embeddings than texts sent.")
+        vectors = check_vectors([e.get("values") or [] for e in data.get("embeddings") or []], len(texts), "Gemini")
         return EmbedResult(vectors=vectors, model=model, model_version=model)

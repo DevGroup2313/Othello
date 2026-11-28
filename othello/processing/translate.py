@@ -15,9 +15,9 @@ from typing import Callable
 from .. import audit
 from ..db import all_rows, one, tx
 from ..languages import language_name, normalize_language
-from ..models import ModelBlocked, ModelError, extract_json
+from ..models import ModelBlocked, ModelError, extract_items
 from ..models.service import ModelService
-from ..text import clean_headline
+from ..text import clean_headline, normalize_text
 from . import Progress, ShouldStop, never_stop, no_progress
 
 BATCH_SIZE = 10
@@ -102,9 +102,8 @@ def run_translation(conn: sqlite3.Connection, *, profile: dict, user: dict | Non
                 result = service.chat("translate", spec, system=system, user_text=user_text, json_schema=SCHEMA,
                                       temperature=0.0, max_tokens=4000, effort="low")
                 served = result.model
-                data = extract_json(result.text)
-                for entry in (data.get("items", []) if isinstance(data, dict) else []):
-                    if isinstance(entry, dict) and str(entry.get("id", "")).isdigit():
+                for entry in extract_items(result.text):
+                    if str(entry.get("id", "")).isdigit():
                         mapping[int(entry["id"])] = entry
             except ModelBlocked as exc:
                 stats["errors"].append(str(exc))
@@ -117,7 +116,8 @@ def run_translation(conn: sqlite3.Connection, *, profile: dict, user: dict | Non
                     entry = mapping.get(local_id) or {}
                     text = clean_headline(entry.get("translation"))[:1000]
                     detected = normalize_language(entry.get("source_language"))
-                    if text and detected == target:
+                    unchanged = text and normalize_text(text) == normalize_text(item["headline"])
+                    if text and (detected == target or unchanged):
                         conn.execute("UPDATE items SET translation_status = 'not_needed', translation_lang = ?,"
                                      " language = COALESCE(language, ?) WHERE id = ?", (target, target, item["id"]))
                         stats["not_needed"] += 1

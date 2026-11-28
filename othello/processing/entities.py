@@ -15,7 +15,7 @@ from typing import Callable
 
 from .. import audit
 from ..db import all_rows, one, tx
-from ..models import ModelBlocked, ModelError, extract_json
+from ..models import ModelBlocked, ModelError, extract_items
 from ..models.service import ModelService
 from ..text import normalize_text
 from ..util import now_iso
@@ -175,9 +175,8 @@ def run_entities(conn: sqlite3.Connection, *, profile: dict, user: dict | None =
                 result = service.chat("entities", spec, system=system, user_text=user_text, json_schema=SCHEMA,
                                       temperature=0.0, max_tokens=4000, effort="low")
                 served = result.model
-                data = extract_json(result.text)
-                for entry in (data.get("items", []) if isinstance(data, dict) else []):
-                    if isinstance(entry, dict) and str(entry.get("id", "")).isdigit():
+                for entry in extract_items(result.text):
+                    if str(entry.get("id", "")).isdigit():
                         mapping[int(entry["id"])] = entry.get("entities") or []
                 ok = True
             except ModelBlocked as exc:

@@ -70,3 +70,47 @@ def extract_json(text: str):
             except ValueError:
                 continue
     raise ModelError("The model's reply was not valid JSON.")
+
+
+def extract_items(text: str) -> list[dict]:
+    """Read a batch reply of the form {"items": [{"id": 1, ...}, ...]}.
+
+    Small local models sometimes break the outer structure (for example by
+    closing the list after the first item). The items themselves are usually
+    intact, so when the reply as a whole does not parse, every object that
+    carries an "id" is collected one by one.
+    """
+    try:
+        data = extract_json(text)
+    except ModelError:
+        data = None
+    if isinstance(data, dict) and isinstance(data.get("items"), list):
+        items = [i for i in data["items"] if isinstance(i, dict)]
+        if items and _looks_complete(text, len(items)):
+            return items
+    if isinstance(data, list) and all(isinstance(i, dict) for i in data) and _looks_complete(text, len(data)):
+        return data
+    cleaned = strip_thinking(text)
+    decoder = json.JSONDecoder()
+    found: list[dict] = []
+    index = 0
+    while index < len(cleaned):
+        if cleaned[index] == "{":
+            try:
+                value, end = decoder.raw_decode(cleaned[index:])
+            except ValueError:
+                index += 1
+                continue
+            if isinstance(value, dict) and "id" in value:
+                found.append(value)
+                index += end
+                continue
+        index += 1
+    if not found and data is None:
+        raise ModelError("The model's reply was not valid JSON.")
+    return found
+
+
+def _looks_complete(text: str, count: int) -> bool:
+    """True when the parsed items account for every "id" key in the reply."""
+    return text.count('"id"') <= count

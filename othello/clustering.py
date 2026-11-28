@@ -62,7 +62,10 @@ class Group:
         self.first = min(self.first, member.time)
         self.last = max(self.last, member.time)
         if member.vector is not None:
-            self.vector_sum = member.vector.copy() if self.vector_sum is None else self.vector_sum + member.vector
+            if self.vector_sum is None:
+                self.vector_sum = member.vector.copy()
+            elif self.vector_sum.shape == member.vector.shape:
+                self.vector_sum = self.vector_sum + member.vector
 
     def centroid(self) -> np.ndarray | None:
         if self.vector_sum is None:
@@ -109,7 +112,7 @@ class Grouper:
     def similarity(self, member: Member, group: Group) -> float:
         if self.params.use_vectors and member.vector is not None:
             centroid = group.centroid()
-            if centroid is not None:
+            if centroid is not None and centroid.shape == member.vector.shape:
                 return float(np.dot(member.vector, centroid))
         if not member.tfidf:
             return 0.0
@@ -215,9 +218,10 @@ def ensure_embeddings(conn: sqlite3.Connection, rows: list[dict], spec: dict, se
     for start in range(0, len(ids), 500):
         chunk = ids[start:start + 500]
         marks = ",".join("?" * len(chunk))
-        for row in conn.execute(f"SELECT item_id, text_hash, vector FROM embeddings WHERE model = ?"
+        for row in conn.execute(f"SELECT item_id, text_hash, dim, vector FROM embeddings WHERE model = ?"
                                 f" AND item_id IN ({marks})", (model_key, *chunk)):
-            stored[row["item_id"]] = (row["text_hash"], row["vector"])
+            if len(row["vector"]) == 4 * row["dim"]:  # float32: 4 bytes per number; anything else is damaged
+                stored[row["item_id"]] = (row["text_hash"], row["vector"])
     vectors: dict[int, np.ndarray] = {}
     missing = []
     for row in rows:
