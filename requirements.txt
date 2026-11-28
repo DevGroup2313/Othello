@@ -1,0 +1,6 @@
+# Versions Othello was built and tested with (Python 3.11 or newer).
+fastapi==0.165.0
+uvicorn==0.54.0
+feedparser==6.0.14
+httpx==0.29.0
+numpy==2.5.5

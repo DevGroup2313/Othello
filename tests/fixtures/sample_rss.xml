@@ -1,0 +1,34 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<rss version="2.0">
+  <channel>
+    <title>Harbour Gazette</title>
+    <link>https://www.harbourgazette.example/</link>
+    <language>en-gb</language>
+    <item>
+      <title>Storm floods harbour district as river bursts banks - Harbour Gazette</title>
+      <link>https://www.harbourgazette.example/news/storm-floods?utm_source=rss&amp;utm_medium=feed</link>
+      <guid>https://www.harbourgazette.example/news/storm-floods</guid>
+      <pubDate>Fri, 27 Nov 2026 08:15:00 +0100</pubDate>
+      <author>desk@harbourgazette.example (City Desk)</author>
+      <description>Body text that must not be stored.</description>
+    </item>
+    <item>
+      <title>Mayor &lt;b&gt;orders&lt;/b&gt; evacuation of low-lying streets</title>
+      <link>https://harbourgazette.example/news/evacuation/</link>
+      <pubDate>Fri, 27 Nov 2026 09:00:00 GMT</pubDate>
+    </item>
+    <item>
+      <title>Same storm story, copied link with tracking</title>
+      <link>http://harbourgazette.example/news/storm-floods/?fbclid=abc123#comments</link>
+      <pubDate>Fri, 27 Nov 2026 08:20:00 GMT</pubDate>
+    </item>
+    <item>
+      <title>Item without a date</title>
+      <link>https://harbourgazette.example/news/undated</link>
+    </item>
+    <item>
+      <title></title>
+      <link>https://harbourgazette.example/news/no-title</link>
+    </item>
+  </channel>
+</rss>

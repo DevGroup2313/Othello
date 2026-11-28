@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<feed xmlns="http://www.w3.org/2005/Atom" xml:lang="es">
+  <title>Diario del Puerto</title>
+  <id>urn:example:diario</id>
+  <updated>2026-11-27T10:00:00Z</updated>
+  <entry>
+    <title>Tormenta inunda el barrio del puerto</title>
+    <link href="https://diariodelpuerto.example/tormenta-inunda"/>
+    <id>urn:example:diario:1</id>
+    <updated>2026-11-27T09:30:00Z</updated>
+    <author><name>Redacción</name></author>
+  </entry>
+</feed>
