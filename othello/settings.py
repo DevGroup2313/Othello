@@ -41,6 +41,8 @@ DEFAULT_APP_SETTINGS: dict[str, Any] = {
         "openai_compat_url": "http://127.0.0.1:8080/v1",
     },
     "rss_feed_limit": 10,
+    # Plan item M8. A cap of 0 means no cap; spending is still tracked.
+    "spending": {"monthly_cap_usd": 0.0, "block_at_cap": True, "prices": {}},
 }
 
 
@@ -101,6 +103,15 @@ def _validate_app_setting(key: str, value: Any) -> Any:
                 raise ValueError(f"{name} must start with http:// or https://")
             out[name] = url
         return out
+    if key == "spending":
+        v = deep_merge(DEFAULT_APP_SETTINGS["spending"], value or {})
+        prices = {}
+        for model_key, pair in (v.get("prices") or {}).items():
+            if "/" not in str(model_key) or not isinstance(pair, (list, tuple)) or len(pair) != 2:
+                raise ValueError("prices must look like {'provider/model': [input, output]} in $ per 1M tokens")
+            prices[str(model_key)] = [max(0.0, float(pair[0])), max(0.0, float(pair[1]))]
+        return {"monthly_cap_usd": max(0.0, float(v.get("monthly_cap_usd") or 0)),
+                "block_at_cap": bool(v.get("block_at_cap", True)), "prices": prices}
     raise KeyError(key)
 
 
@@ -242,10 +253,10 @@ PRESETS: list[dict] = [
                        "model API and embeddings use an API model. Needs the internet and API keys. "
                        "Check model names against the provider's current documentation.",
         "settings": _preset({
-            "models": {"translate": {"provider": "anthropic", "model": "claude-haiku-5-5"},
-                       "entities": {"provider": "anthropic", "model": "claude-haiku-5-5"},
+            "models": {"translate": {"provider": "anthropic", "model": "claude-opus-5-5"},
+                       "entities": {"provider": "anthropic", "model": "claude-opus-5-5"},
                        "embed": {"provider": "openai", "model": "text-embedding-3-small"},
-                       "draft": {"provider": "anthropic", "model": "claude-sonnet-5-5"}},
+                       "draft": {"provider": "anthropic", "model": "claude-opus-5-5"}},
         }),
     },
 ]
