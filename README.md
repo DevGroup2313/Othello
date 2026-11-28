@@ -202,11 +202,11 @@ Every decision at every stage is written to an append-only record: who made it, 
 | M8 Costs | Track and cap | Cost per call, $10 monthly cap by default. |
 | M9 Backups | Scheduled and manual | Daily backups (keep 14) and "Back up now". |
 | M10 Versions | Keep every version | Numbered versions with compare and restore. |
-| R1 Readers | Text, picture and video readers in Stage 2, with settings for the document types | Three readers, each with on/off and file type settings in every profile. |
-| R2 Media source | Files you add | Upload or a folder on this computer; nothing is downloaded from platforms. |
-| R3 Keeping files | Only what was read | Text and a fingerprint are kept; uploads are deleted after reading; folder files are never changed. |
-| R4 Text reader | Documents you add, plus headlines, metadata and links; article pages only when asked, off by default | "Fetch article pages" is off in every preset; "When I ask" adds a button per article. |
-| R5 Use in drafts | Short excerpts | About 700 characters per cited file go to the drafting model; the check uses all of the text. |
+| D10 Readers | Text, picture and video readers in Stage 2, with settings for the document types | Three readers, each with on/off and file type settings in every profile. |
+| D11 Media source | Files you add | Upload or a folder on this computer; nothing is downloaded from platforms. |
+| D12 Keeping files | Only what was read | Text and a fingerprint are kept; uploads are deleted after reading; folder files are never changed. |
+| D13 Text reader | Documents you add, plus headlines, metadata and links; article pages only when asked, off by default | "Fetch article pages" is off in every preset; "When I ask" adds a button per article. |
+| D14 Use in drafts | Short excerpts | About 700 characters per cited file go to the drafting model; the check uses all of the text. |
 
 ## What has been tested
 
