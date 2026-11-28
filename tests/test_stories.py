@@ -103,7 +103,7 @@ def test_ai_draft_versions_check_and_export(db, admin, profile):
     assert restored["version_no"] == 3 and restored["note"] == "Restored from version 1"
     name, media, content = export_story(db, user=admin, story_id=story["id"], fmt="md")
     assert name.endswith("-draft.md") and "Draft, not yet checked by a person." in content
-    assert "Written with the help of an AI model (ollama/fake-model)" in content and "## Sources" in content
+    assert "Written with the help of an AI model (builtin/fake-model)" in content and "## Sources" in content
     assert "social claim unconfirmed" in content
     actions = [r["action"] for r in audit.query(db, stage="drafting")]
     assert {"draft_generated", "draft_saved", "draft_restored", "draft_exported", "story_updated"} <= set(actions)

@@ -218,9 +218,12 @@ function readingCard(r, render) {
   const body = el('div', { class: 'stack' });
   if (r.error) append(body, notice('danger', r.error));
   if (r.details && r.details.note) append(body, notice('warn', r.details.note));
-  if (r.status === 'waiting' || r.status === 'failed') {
+  const byHand = r.status === 'waiting' || r.status === 'failed' || (r.status === 'pending' && r.reader !== 'text');
+  if (byHand) {
     const text = el('textarea', { rows: 5, placeholder: r.reader === 'video' ? 'What is said in the video' : 'Description or text' });
     append(body, [r.status === 'waiting' ? notice('warn', waitingMessage(r)) : null,
+      r.status === 'pending' ? el('p', { class: 'small muted' }, 'Not read yet: the reading stage reads it with the model chosen in your profile. ',
+        'You can also describe it yourself now.') : null,
       field(r.reader === 'video' ? 'Transcript' : r.reader === 'picture' ? 'Description' : 'Text', text,
         'Handy or any other speech-to-text tool can type into this box.'),
       el('div', { class: 'actions' }, button('Save', async () => {

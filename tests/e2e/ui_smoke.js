@@ -124,7 +124,7 @@ function tinyPdf(text) {
   await page.waitForSelector('text=Council opens two shelters near Portsmouth harbour');
   const pictureCard = page.locator('article.card:has-text("quay-street.jpg")');
   const pictureStatus = await pictureCard.locator('.badge').nth(1).innerText();
-  step(`PDF read automatically; the picture is "${pictureStatus}" (no picture model runs here)`);
+  step(`PDF read automatically; the picture is "${pictureStatus}" (the picture model is not downloaded here)`);
   await shot('06b-files-and-readers');
   await pictureCard.locator('textarea').fill('A blue sign with the words QUAY STREET in white capital letters.');
   await pictureCard.locator('button:has-text("Save")').click();

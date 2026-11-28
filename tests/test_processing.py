@@ -85,7 +85,7 @@ def test_translation_auto_with_model(db, admin, profile):
     assert rows[ids[0]]["headline_translated"] == "Storm floods the port district"
     assert rows[ids[0]]["headline"] == "Tormenta inunda el barrio del puerto"  # original kept
     assert rows[ids[2]]["language"] == "de"  # detected by the model
-    assert rows[ids[0]]["translation_method"] == "model:ollama/fake-model"
+    assert rows[ids[0]]["translation_method"] == "model:builtin/fake-model"
     call = db.execute("SELECT * FROM model_calls").fetchone()
     assert call["task"] == "translate" and "Tormenta" in call["prompt_text"] and call["cost_usd"] == 0.0
     assert fake.calls[0]["effort"] == "low" and fake.calls[0]["json_schema"] is not None

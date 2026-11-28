@@ -79,7 +79,7 @@ def test_damaged_stored_vectors_are_ignored(db, admin, profile):
     ids = load_articles(db, admin, ARTICLES[:2])
     # A vector saved with the wrong size (what the word-level reply produced before the fix).
     db.execute("INSERT INTO embeddings (item_id, model, dim, vector, text_hash, created_at) VALUES (?, ?, ?, ?, ?, ?)",
-               (ids[0], "ollama/bge-m3", 8, np.zeros((8, 4), dtype=np.float32).tobytes(), "x", "2026-11-27T00:00:00Z"))
+               (ids[0], "builtin/qwen3-embedding-0.6b", 8, np.zeros((8, 4), dtype=np.float32).tobytes(), "x", "2026-11-27T00:00:00Z"))
     fake = FakeProvider(vocabulary=["storm", "harbour", "budget"])
     stats = run_clustering(db, profile=profile, user=admin, factory=factory_for(fake))
     assert stats["similarity"].startswith("embeddings") and not stats["errors"]

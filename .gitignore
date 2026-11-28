@@ -23,3 +23,6 @@ Thumbs.db
 # Test output
 test-results/
 playwright-report/
+
+# App builds
+out/

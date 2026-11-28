@@ -228,6 +228,11 @@ export function confirmAction(message, confirmText = 'Yes, continue') {
 }
 
 export function downloadText(filename, text, type = 'text/plain') {
+  if (state.me && state.me.desktop) {  // the app's window has no download bar: Othello saves the file itself
+    return api('POST', '/desktop/save', { name: filename, text })
+      .then((r) => toast(`Saved in your Downloads folder: ${r.path}`, 'ok', 9000))
+      .catch((err) => toast(err.message, 'error'));
+  }
   const url = URL.createObjectURL(new Blob([text], { type }));
   const a = el('a', { href: url, download: filename });
   document.body.append(a);

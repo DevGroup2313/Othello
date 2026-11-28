@@ -199,7 +199,7 @@ def test_picture_reader_describes_and_dates(db, admin, profile, tmp_path):
     stats = run_reading(db, profile=profile, user=admin, **kw)
     assert stats["read"] == 1
     done = get_reading(db, reading["id"])
-    assert done["text"].startswith("Flood water covers a harbour street") and done["method"] == "vision:ollama/qwen3-vl:8b"
+    assert done["text"].startswith("Flood water covers a harbour street") and done["method"] == "vision:builtin/qwen3-vl-4b"
     assert done["details"]["width"] == 2400
     assert max(vision.calls[0]["sizes"][0]) == 1280  # pictures are shrunk before they are sent
     item = db.execute("SELECT headline, published_at, published_at_approx FROM items WHERE id = ?",
@@ -236,7 +236,7 @@ def test_video_reader_transcribes_and_describes_frames(db, admin, profile, tmp_p
     assert done["status"] == "done", done["error"]
     assert "Transcript:\n[00:00] The water rose fast at Portsmouth quay." in done["text"]
     assert "What the video shows:" in done["text"] and done["details"]["frames_described"] == 3
-    assert done["method"] == "speech:whisper_local/small + vision:ollama/qwen3-vl:8b"
+    assert done["method"] == "speech:whisper_local/small + vision:builtin/qwen3-vl-4b"
     assert done["language"] == "en" and speech.calls
     tasks = [r[0] for r in db.execute("SELECT task FROM model_calls ORDER BY id")]
     assert tasks == ["transcribe", "vision", "vision", "vision"]

@@ -6,4 +6,4 @@ and every decision is written to an append-only audit record. The final
 output is always a draft that a human must check.
 """
 
-__version__ = "0.1.0"
+__version__ = "0.2.0"

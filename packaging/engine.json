@@ -1,0 +1,11 @@
+{
+  "_about": "llama.cpp's own published builds of llama-server, release b12832. get_engine.py downloads the one for the computer being built for and refuses it unless its SHA-256 matches. Checksums taken from Othello's first download of each file on 28 November 2026.",
+  "tag": "b12832",
+  "licence": "MIT (llama.cpp)",
+  "platforms": {
+    "macos-arm64": {"asset": "llama-b12832-bin-macos-arm64.tar.gz", "sha256": "4187fe2e4eda96f45c3334351bc79edfdff228b8967f9e277fa1b84efa72ccaa"},
+    "macos-x64": {"asset": "llama-b12832-bin-macos-x64.tar.gz", "sha256": "bfd9b71e07af3949ffe69a6c586c1bcf685aa37ff8ef0cd6561f610a2bdafab4"},
+    "windows-x64": {"asset": "llama-b12832-bin-win-vulkan-x64.zip", "sha256": "25b47817d16445413d00347547d7f8e4b2af351dd6f3e3fab95654899ca8f33a"},
+    "linux-x64": {"asset": "llama-b12832-bin-ubuntu-x64.tar.gz", "sha256": "d23c11d4483f9392e98d8d3042478ec22bc8ddaac1dd1be606616836d94c1d5c"}
+  }
+}

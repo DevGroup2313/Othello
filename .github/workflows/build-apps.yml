@@ -1,0 +1,108 @@
+# Builds the Othello apps on GitHub's machines: a Mac with an Apple chip, an Intel Mac and
+# Windows. Each build runs its own self-test (the app's server, file readers, speech parts and
+# its built-in engine answering with a tiny model; on Windows also the installed copy).
+# A version tag (for example v0.2.0) also publishes the downloads on the Releases page.
+
+name: Build the Othello apps
+
+on:
+  push:
+    branches: ['**']
+    tags: ['v*']
+    paths-ignore: ['**.md']
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: apps-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  tests:
+    name: Tests
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
+        with:
+          python-version: '3.12'
+      - name: Install
+        run: python -m pip install --disable-pip-version-check -r requirements.txt pywebview==6.2.1 pytest
+      - name: Run the tests
+        run: python -m pytest -q
+
+  build:
+    name: App for ${{ matrix.label }}
+    needs: tests
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: macos-arm64
+            label: Mac (Apple chip)
+            runner: macos-15
+            requirements: requirements.txt
+          - platform: macos-x64
+            label: Mac (Intel)
+            runner: macos-15-intel
+            requirements: packaging/requirements-macos-intel.txt
+          - platform: windows-x64
+            label: Windows
+            runner: windows-2025
+            requirements: requirements.txt
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
+        with:
+          python-version: '3.12'
+      - name: Install
+        run: python -m pip install --disable-pip-version-check --prefer-binary -r ${{ matrix.requirements }} pyinstaller==6.22.3 pywebview==6.2.1
+      - name: Install Inno Setup
+        if: runner.os == 'Windows'
+        run: |
+          if (-not (Get-Command iscc -ErrorAction SilentlyContinue) -and -not (Test-Path "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe")) {
+            choco install innosetup -y --no-progress
+          }
+      - name: Build, test and package
+        run: python packaging/build_app.py --platform ${{ matrix.platform }} --build ${{ github.run_number }}
+      - name: Self-test reports
+        if: always()
+        shell: bash
+        run: cat build/selftest-*.json 2>/dev/null || echo "no self-test report"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        with:
+          name: othello-${{ matrix.platform }}
+          path: out/*
+          retention-days: 14
+          if-no-files-found: error
+
+  release:
+    name: Publish the release
+    needs: build
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
+        with:
+          path: downloads
+          merge-multiple: true
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          ls -la downloads
+          cat downloads/SHA256SUMS-*.txt > downloads/SHA256SUMS.txt
+          rm downloads/SHA256SUMS-*.txt
+          tag="${GITHUB_REF_NAME}"
+          notes=packaging/RELEASE_NOTES.md
+          if gh release view "$tag" > /dev/null 2>&1; then
+            gh release upload "$tag" downloads/* --clobber
+          else
+            gh release create "$tag" downloads/* --title "Othello ${tag#v}" --notes-file "$notes" --prerelease
+          fi

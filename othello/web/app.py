@@ -20,6 +20,7 @@ from fastapi.staticfiles import StaticFiles
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
 from .. import __version__
+from .. import engine
 from ..config import Config
 from ..db import Database, migrate
 from ..jobs import Worker
@@ -37,7 +38,8 @@ def _error(status: int, message: str) -> JSONResponse:
     return JSONResponse({"detail": message}, status_code=status)
 
 
-def create_app(config: Config, *, start_worker: bool = True, factory: Callable | None = None) -> FastAPI:
+def create_app(config: Config, *, start_worker: bool = True, factory: Callable | None = None,
+               desktop: bool = False) -> FastAPI:
     config.data_dir.mkdir(parents=True, exist_ok=True)
     database = Database(config.db_path)
     with database.session() as conn:
@@ -45,23 +47,30 @@ def create_app(config: Config, *, start_worker: bool = True, factory: Callable |
         ensure_presets(conn)
     keys.configure(config.data_dir)
     transcribe.configure(config.data_dir)
+    engine.configure(config.data_dir, database=database)
     (config.data_dir / "inbox").mkdir(parents=True, exist_ok=True)
     worker = Worker(database, config.backup_dir, factory=factory) if start_worker else None
 
     @asynccontextmanager
     async def lifespan(app: FastAPI):
+        left = engine.manager().clean_leftovers()
+        if left:
+            log.info("stopped %s engine process(es) left by an earlier run", left)
         if worker:
             worker.start()
         yield
         if worker:
             worker.stop()
             worker.join(timeout=10)
+        engine.manager().stop_all()
 
     app = FastAPI(title="Othello", version=__version__, lifespan=lifespan, docs_url=None, redoc_url=None,
                   openapi_url=None)
     app.state.database = database
     app.state.config = config
     app.state.factory = factory
+    app.state.desktop = desktop
+    app.state.window = None  # the desktop window, once it is open
     app.add_middleware(TrustedHostMiddleware, allowed_hosts=sorted(config.allowed_hosts))
 
     @app.middleware("http")

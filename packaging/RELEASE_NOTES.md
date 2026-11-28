@@ -1,0 +1,20 @@
+Test build of Othello. It writes drafts only: a person must check every story before any use.
+
+**Which file to download**
+
+| Your computer | File |
+|---|---|
+| Mac with an Apple chip (M1 or later) | `Othello-…-mac-apple-chip.dmg` |
+| Mac with an Intel chip | `Othello-…-mac-intel.dmg` |
+| Windows 10 or 11 (64-bit) | `Othello-Setup-….exe` (installer), or `Othello-…-windows-portable.zip` |
+
+On a Mac, choose Apple menu, About This Mac: "Chip: Apple M…" means an Apple chip. macOS 13.3 or later is needed.
+
+**Opening it the first time.** These test builds are not signed by Apple or Microsoft, so the system warns once.
+
+* Mac: open the .dmg, drag Othello into Applications, then open it. When macOS says it cannot check the app, open System Settings, Privacy & Security, scroll down and click Open Anyway, then confirm.
+* Windows: run the installer. If SmartScreen says "Windows protected your PC", click More info, then Run anyway. It installs for your user only and needs no administrator password.
+
+**First start.** Create the first account (it becomes the admin). Then Othello offers to download its AI models once (about 4 GB). After that, everything works offline. Your data stays in the OthelloData folder in your home folder; updating or removing the app does not touch it.
+
+`SHA256SUMS.txt` lists each file's SHA-256, so you can check a download.

@@ -55,6 +55,11 @@ def local_status() -> dict:
         snapshots = folder / ("models--" + repo.replace("/", "--")) / "snapshots"
         if any(snapshots.glob("*/model.bin")) and size not in downloaded:
             downloaded.append(size)
+    from ..engine import CATALOG, manager
+
+    for model in CATALOG.values():
+        if model.whisper_size and model.whisper_size not in downloaded and manager().is_downloaded(model.id):
+            downloaded.append(model.whisper_size)
     return {"available": True, "models": downloaded, "local": True, "folder": str(folder)}
 
 
@@ -98,13 +103,21 @@ class WhisperLocal(Transcriber):
         except ImportError as exc:
             raise ModelError("The local speech model needs the faster-whisper package. Run the start script again "
                              "to install it.") from exc
+        from ..engine import manager
+
+        # A copy downloaded with the built-in models (checked against its fingerprints) comes first.
+        own = manager().speech_model_dir(self.model_size)
         with _load_lock:
             if self.model_size not in _loaded:
                 folder = cache_dir()
                 folder.mkdir(parents=True, exist_ok=True)
                 try:
-                    _loaded[self.model_size] = WhisperModel(self.model_size, device="auto", compute_type="int8",
-                                                            download_root=str(folder), local_files_only=self.offline)
+                    if own is not None:
+                        _loaded[self.model_size] = WhisperModel(str(own), device="auto", compute_type="int8")
+                    else:
+                        _loaded[self.model_size] = WhisperModel(self.model_size, device="auto", compute_type="int8",
+                                                                download_root=str(folder),
+                                                                local_files_only=self.offline)
                 except Exception as exc:  # download or load failures come from several libraries
                     if self.offline:
                         raise ModelBlocked(f"The speech model '{self.model_size}' is not downloaded yet and offline "

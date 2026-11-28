@@ -20,6 +20,7 @@ from . import transcribe
 from .transcribe import OpenAITranscriber, TranscriptResult, Transcriber, WhisperLocal
 
 PROVIDER_LABELS = {
+    "builtin": "Built-in engine (llama.cpp, on this computer)",
     "ollama": "Ollama (local)",
     "openai_compat": "OpenAI-compatible server (llama.cpp, LM Studio, vLLM)",
     "anthropic": "Claude API (Anthropic)",
@@ -32,6 +33,8 @@ PROVIDER_LABELS = {
 # Suggested model names, checked against each provider's documentation in November 2026.
 # Users can type any other model name their provider offers.
 MODEL_SUGGESTIONS = {
+    "builtin": {"chat": ["qwen3-vl-4b", "qwen3-vl-8b"], "embed": ["qwen3-embedding-0.6b"],
+                "vision": ["qwen3-vl-4b", "qwen3-vl-8b"]},
     "ollama": {"chat": ["qwen3:8b", "qwen3:4b", "qwen3:1.7b", "gemma4:e4b", "gemma4:12b"],
                "embed": ["bge-m3", "embeddinggemma"],
                "vision": ["qwen3-vl:8b", "qwen3-vl:4b", "qwen2.5vl:7b", "gemma4:e4b", "moondream"]},
@@ -51,6 +54,11 @@ TranscriberFactory = Callable[[sqlite3.Connection, str, str], Transcriber]
 
 def build_provider(conn: sqlite3.Connection, name: str) -> Provider:
     offline = is_offline(conn)
+    if name == "builtin":
+        from ..engine import manager
+        from .builtin import BuiltinProvider
+
+        return BuiltinProvider(manager(), offline=offline)
     connections = get_app_setting(conn, "connections")
     if name == "ollama":
         return OllamaProvider(connections["ollama_url"], offline=offline)
@@ -221,7 +229,7 @@ class ModelService:
 
     def _record(self, task, name, model, provider, prompt, params, *, status, started, error=None,
                 result: ChatResult | None = None, embed: EmbedResult | None = None) -> int:
-        is_local = bool(provider.is_local) if provider is not None else name in ("ollama", "openai_compat", "whisper_local")
+        is_local = bool(provider.is_local) if provider is not None else name in ("builtin", "ollama", "openai_compat", "whisper_local")
         input_tokens = (result.input_tokens if result else embed.input_tokens if embed else None)
         output_tokens = result.output_tokens if result else None
         served = (result.model if result else embed.model if embed else model) or model
@@ -278,4 +286,13 @@ def provider_status(conn: sqlite3.Connection) -> dict:
         status[name] = {"available": configured and not offline, "error": reason,
                         "models": MODEL_SUGGESTIONS[name]["chat"] + MODEL_SUGGESTIONS[name]["embed"]}
     status["whisper_local"] = transcribe.local_status()
+    from ..engine import CATALOG, manager
+
+    engine = manager()
+    ready = [m.id for m in CATALOG.values() if m.role in ("chat", "embed") and engine.is_downloaded(m.id)]
+    found = engine.engine_path() is not None
+    status["builtin"] = {"available": found and bool(ready), "local": True, "models": ready,
+                         "error": None if found and ready else
+                         "The engine is not in this copy of Othello." if not found else
+                         "No built-in model is downloaded yet. Open Settings, Built-in AI."}
     return status

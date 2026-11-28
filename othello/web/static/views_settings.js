@@ -4,6 +4,7 @@ import {
   MODE_NAMES, api, attempt, badge, button, card, clear, confirmAction, el, field, fmtMoney, fmtTime, isAdmin, notice,
   modal, pageHead, select, state, table, fill,
 } from './lib.js';
+import { engineCard } from './views_engine.js';
 
 const MODE_HELP = {
   collection: { auto: 'Fetch the profile’s sources when the pipeline runs.', manual: 'Fetch only when someone presses Run now, or import files.' },
@@ -48,7 +49,7 @@ export async function settingsView(main) {
   async function render() {
     const [profiles, settings] = await Promise.all([api('GET', '/profiles'), api('GET', '/settings')]);
     const parts = [pageHead('Settings', 'Profiles decide how each stage runs. Admins also manage the whole app here.'),
-      profilesCard(profiles, render)];
+      profilesCard(profiles, render), await engineCard()];
     if (isAdmin()) {
       parts.push(offlineCard(settings), connectionsCard(settings), keysCard(settings, render), spendingCard(settings, render),
         await backupsCard(settings, render), feedLimitCard(settings), await usersCard(render));
@@ -139,6 +140,8 @@ export async function profileEditView(main, profileId) {
       datalist.replaceChildren(...names.map((n) => el('option', { value: n })));
       const st = status[p];
       hint.textContent = p === 'none' ? 'This step is done by hand.'
+        : p === 'builtin' ? (st && st.available ? `Built-in engine, on this computer. Downloaded: ${(st.models || []).join(', ')}.`
+          : `Built-in engine: ${(st && st.error) || 'not available'} Download its models in Settings, Built-in AI.`)
         : p === 'whisper_local' ? whisperHint(st, model.value.trim())
           : ['ollama', 'openai_compat'].includes(p) ? (st && st.available ? `Local. Installed: ${(st.models || []).slice(0, 6).join(', ') || 'none found'}` : `Local, but not reachable now${st && st.error ? `: ${st.error}` : ''}.`)
             : (st && st.available ? 'API: needs the internet; costs money.' : `API: ${(st && st.error) || 'not available'}`);

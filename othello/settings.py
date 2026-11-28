@@ -129,14 +129,14 @@ MODE_CHOICES = {
 }
 CHECKPOINT_STAGES = ("collection", "reading", "dedup", "translation", "entities", "clustering", "social")
 MODEL_TASKS = ("translate", "entities", "embed", "draft", "vision", "transcribe")
-PROVIDERS = ("ollama", "openai_compat", "anthropic", "gemini", "openai", "whisper_local", "none")
-CHAT_PROVIDERS = ("ollama", "openai_compat", "anthropic", "gemini", "openai", "none")
+PROVIDERS = ("builtin", "ollama", "openai_compat", "anthropic", "gemini", "openai", "whisper_local", "none")
+CHAT_PROVIDERS = ("builtin", "ollama", "openai_compat", "anthropic", "gemini", "openai", "none")
 TASK_PROVIDERS = {
     "translate": CHAT_PROVIDERS,
     "entities": CHAT_PROVIDERS,
     "draft": CHAT_PROVIDERS,
     "vision": CHAT_PROVIDERS,
-    "embed": ("ollama", "openai_compat", "gemini", "openai", "none"),
+    "embed": ("builtin", "ollama", "openai_compat", "gemini", "openai", "none"),
     "transcribe": ("whisper_local", "openai", "none"),
 }
 # File types each reader can read. A profile chooses which of them are analysed.
@@ -171,11 +171,11 @@ DEFAULT_PROFILE_SETTINGS: dict[str, Any] = {
     },
     "auto_accept": {"clustering": False, "social": False},
     "models": {
-        "translate": {"provider": "ollama", "model": "qwen3:8b"},
-        "entities": {"provider": "ollama", "model": "qwen3:4b"},
-        "embed": {"provider": "ollama", "model": "bge-m3"},
-        "draft": {"provider": "ollama", "model": "qwen3:8b"},
-        "vision": {"provider": "ollama", "model": "qwen3-vl:8b"},
+        "translate": {"provider": "builtin", "model": "qwen3-vl-4b"},
+        "entities": {"provider": "builtin", "model": "qwen3-vl-4b"},
+        "embed": {"provider": "builtin", "model": "qwen3-embedding-0.6b"},
+        "draft": {"provider": "builtin", "model": "qwen3-vl-4b"},
+        "vision": {"provider": "builtin", "model": "qwen3-vl-4b"},
         "transcribe": {"provider": "whisper_local", "model": "small"},
     },
     "readers": {
@@ -238,10 +238,25 @@ PRESETS: list[dict] = [
     {
         "key": "assisted_local",
         "name": "Local AI with review checkpoints",
-        "description": "Recommended start. Local models do the routine work; the run pauses after "
-                       "entities, clustering and social ranking so you can review. Entities are "
-                       "tagged by a person (answer A5). No internet needed except to fetch sources.",
+        "description": "Recommended start. The built-in engine's models do the routine work on this "
+                       "computer; the run pauses after reading files, entities, clustering and social "
+                       "ranking so you can review. Entities are tagged by a person (answer A5). No internet "
+                       "needed except to fetch sources and to download the models once.",
         "settings": _preset({}),
+    },
+    {
+        "key": "assisted_ollama",
+        "name": "Local AI with Ollama",
+        "description": "Like the recommended preset, but the models run in Ollama, which you install and "
+                       "fill with models yourself.",
+        "settings": _preset({
+            "models": {"translate": {"provider": "ollama", "model": "qwen3:8b"},
+                       "entities": {"provider": "ollama", "model": "qwen3:4b"},
+                       "embed": {"provider": "ollama", "model": "bge-m3"},
+                       "draft": {"provider": "ollama", "model": "qwen3:8b"},
+                       "vision": {"provider": "ollama", "model": "qwen3-vl:8b"},
+                       "transcribe": {"provider": "whisper_local", "model": "small"}},
+        }),
     },
     {
         "key": "manual",
@@ -264,7 +279,7 @@ PRESETS: list[dict] = [
     {
         "key": "full_ai_local",
         "name": "Entirely AI (local models)",
-        "description": "Every stage runs automatically with local models, without pauses, and drafts "
+        "description": "Every stage runs automatically with the built-in engine's models, without pauses, and drafts "
                        "the five largest events. The result is still a draft that a person must check "
                        "(answer A1).",
         "settings": _preset({

@@ -176,7 +176,10 @@ function filesCard() {
     el('div', { class: 'grid grid-2' },
       el('div', { class: 'stack' }, el('h3', {}, 'Upload files'), input, el('div', { class: 'actions' }, add), out),
       el('div', { class: 'stack' }, el('h3', {}, 'Or read a folder in place'),
-        el('div', { class: 'form-row' }, folder), el('label', { class: 'inline' }, deep, 'Include folders inside it'),
+        el('div', { class: 'form-row' }, folder, state.me.desktop ? button('Choose a folder…', async () => {
+          const r = await attempt(() => api('POST', '/desktop/choose-folder'));
+          if (r && r.path) folder.value = r.path;
+        }, { small: true }) : null), el('label', { class: 'inline' }, deep, 'Include folders inside it'),
         el('div', { class: 'actions' }, addFolder),
         el('p', { class: 'small muted' }, 'Hidden files are left out. At most 1000 files are added at a time.'), folderOut)));
 }

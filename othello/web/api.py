@@ -15,7 +15,7 @@ from pathlib import Path
 from fastapi import APIRouter, Body, Depends, Query, Request, Response
 from fastapi.responses import FileResponse, PlainTextResponse, Response as RawResponse
 
-from .. import __version__, audit, events, items as items_mod, jobs, reading, social_rank, stories, tuning
+from .. import __version__, audit, engine as engine_mod, events, items as items_mod, jobs, reading, social_rank, stories, tuning
 from ..backup import backup_now, list_backups
 from ..collect import import_items
 from ..db import all_rows, one, tx
@@ -137,7 +137,8 @@ def logout(request: Request, response: Response, ctx: Ctx = Depends(auth)):
 def me(ctx: Ctx = Depends(auth)):
     profile = ctx.profile
     return {"user": public(ctx.user), "csrf": ctx.csrf, "profile": profile, "offline": is_offline(ctx.conn),
-            "spending": spending_summary(ctx.conn), "version": __version__}
+            "spending": spending_summary(ctx.conn), "version": __version__,
+            "desktop": bool(getattr(ctx.request.app.state, "desktop", False))}
 
 
 @router.post("/me/password")
@@ -254,6 +255,70 @@ def keys_delete(provider: str, ctx: Ctx = Depends(admin)):
 @router.get("/models/status")
 def models_status(ctx: Ctx = Depends(auth)):
     return provider_status(ctx.conn)
+
+
+# ------------------------------------------------------------------ the desktop app
+
+def _desktop(ctx: Ctx):
+    if not getattr(ctx.request.app.state, "desktop", False):
+        raise PermissionError("This works only in the Othello app.")
+    return ctx.request.app.state
+
+
+@router.post("/desktop/save")
+def desktop_save(payload: dict | None = Body(None), ctx: Ctx = Depends(auth)):
+    """Save a file the person asked for (an export, a template) in their Downloads folder."""
+    from ..desktop import save_to_downloads
+
+    _desktop(ctx)
+    data = body(payload)
+    text = data.get("text")
+    if not isinstance(text, str):
+        raise ValueError("Nothing to save.")
+    path = save_to_downloads(str(data.get("name") or "othello.txt"), text.encode("utf-8"))
+    return {"path": str(path)}
+
+
+@router.post("/desktop/choose-folder")
+def desktop_choose_folder(ctx: Ctx = Depends(auth)):
+    import webview
+
+    state = _desktop(ctx)
+    if state.window is None:
+        raise ValueError("The window is not open yet.")
+    chosen = state.window.create_file_dialog(webview.FileDialog.FOLDER)
+    return {"path": chosen[0] if chosen else None}
+
+
+# ------------------------------------------------------------------ built-in engine and its models
+
+@router.get("/engine")
+def engine_status(version: bool = False, ctx: Ctx = Depends(auth)):
+    return engine_mod.manager().status(with_version=version)
+
+
+@router.post("/engine/download")
+def engine_download(payload: dict | None = Body(None), ctx: Ctx = Depends(admin)):
+    data = body(payload)
+    models = data.get("models") or None
+    if models is not None and not isinstance(models, list):
+        raise ValueError("models must be a list")
+    result = engine_mod.manager().start_download(models, offline=is_offline(ctx.conn), user=ctx.user)
+    audit.record(ctx.conn, stage="settings", action="model_download_started", user=ctx.user,
+                 details={"models": result.get("models"), "bytes": result.get("total")})
+    return result
+
+
+@router.post("/engine/cancel")
+def engine_cancel(ctx: Ctx = Depends(admin)):
+    engine_mod.manager().cancel_download()
+    return {"ok": True}
+
+
+@router.delete("/engine/models/{model_id}")
+def engine_delete(model_id: str, ctx: Ctx = Depends(admin)):
+    engine_mod.manager().delete_model(model_id, user=ctx.user)
+    return {"ok": True}
 
 
 @router.get("/model-calls")

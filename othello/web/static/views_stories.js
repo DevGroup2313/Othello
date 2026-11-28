@@ -3,7 +3,7 @@
 // and export. Every result is a draft until, and even after, a person checks it.
 import {
   STORY_STATUS, api, attempt, badge, button, card, cardWithActions, clear, confirmAction, el, field, fmtTime, isAdmin,
-  labelName, modal, notice, pageHead, pollJob, safeLink, select, state, table, toast, fill,
+  labelName, modal, notice, downloadText, pageHead, pollJob, safeLink, select, state, table, toast, fill,
 } from './lib.js';
 
 export async function storiesView(main) {
@@ -171,9 +171,15 @@ export async function storyView(main, storyId) {
         }, { small: true }) : null) },
     ], versions, { empty: 'No versions yet.' });
 
-    const exportLinks = story.current ? el('div', { class: 'actions' }, ['md', 'txt', 'html'].map((fmt) =>
-      el('a', { class: 'button', href: `/api/stories/${storyId}/export?format=${fmt}`, download: '' },
-        { md: 'Markdown', txt: 'Plain text', html: 'Web page (HTML)' }[fmt]))) : el('p', { class: 'muted' }, 'Save a version first.');
+    const fmtName = { md: 'Markdown', txt: 'Plain text', html: 'Web page (HTML)' };
+    const fileBase = (story.title || 'story').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 60) || 'story';
+    const exportLinks = story.current ? el('div', { class: 'actions' }, ['md', 'txt', 'html'].map((fmt) => (state.me.desktop
+      ? button(fmtName[fmt], async () => {
+        const text = await attempt(() => api('GET', `/stories/${storyId}/export?format=${fmt}`));
+        if (typeof text === 'string') await downloadText(`${fileBase}-draft.${fmt}`, text);
+      })
+      : el('a', { class: 'button', href: `/api/stories/${storyId}/export?format=${fmt}`, download: '' }, fmtName[fmt]))))
+      : el('p', { class: 'muted' }, 'Save a version first.');
 
     fill(container, 
       el('p', {}, el('a', { href: '#/stories' }, '← All stories'), ' · ', el('a', { href: `#/events/${story.event_id}` }, `Event: ${story.event.title}`)),

@@ -4,6 +4,7 @@ import {
   MODE_NAMES, STATUS_NAMES, api, attempt, badge, button, card, clear, el, every, fmtMoney, fmtTime, notice,
   pageHead, state, table, fill,
 } from './lib.js';
+import { engineNotice } from './views_engine.js';
 
 const QUEUE_LINKS = {
   collection: ['#/sources', 'Sources and imports'],
@@ -95,9 +96,11 @@ export function jobCard(job, stages, onChange) {
 export async function pipelineView(main) {
   const container = el('div');
   fill(main, container);
+  let modelsNotice = null;
 
   async function render() {
     const [data, runs] = await Promise.all([api('GET', '/pipeline'), api('GET', '/runs?limit=8')]);
+    if (!modelsNotice) modelsNotice = await engineNotice();
     const stages = data.stages;
     const active = data.jobs;
     const runAll = button('Run the whole pipeline', async () => {
@@ -120,6 +123,7 @@ export async function pipelineView(main) {
         [runAll, el('a', { class: 'button', href: '#/settings' }, 'Change profile')]),
       data.offline ? notice('warn', 'Offline mode is on. Sources are not fetched and API models are not used. ',
         'Imports and local models still work.') : null,
+      modelsNotice,
       ...active.map((job) => jobCard(job, stages, render)),
       !active.length && lastPipelineJob(data.recent_jobs) ? lastRun(lastPipelineJob(data.recent_jobs), stages, render) : null,
       el('div', { class: 'stages' }, stageCards),
