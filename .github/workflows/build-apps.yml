@@ -1,7 +1,7 @@
 # Builds the Othello apps on GitHub's machines: a Mac with an Apple chip, an Intel Mac and
 # Windows. Each build runs its own self-test (the app's server, file readers, speech parts and
 # its built-in engine answering with a tiny model; on Windows also the installed copy).
-# A version tag (for example v0.2.0) also publishes the downloads on the Releases page.
+# A push to the main branch also publishes the downloads on the Releases page, once per version.
 
 name: Build the Othello apps
 
@@ -84,7 +84,9 @@ jobs:
   release:
     name: Publish the release
     needs: build
-    if: startsWith(github.ref, 'refs/tags/v')
+    # Every push to the main branch publishes the version in othello/__init__.py, once:
+    # a version that already has a release is left alone (raise the version to publish again).
+    if: startsWith(github.ref, 'refs/tags/v') || github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
@@ -96,13 +98,14 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          ls -la downloads
+          version=$(python3 -c "import re; print(re.search(r'__version__ = \"(.+?)\"', open('othello/__init__.py').read()).group(1))")
+          tag="v${version}"
+          if gh release view "$tag" > /dev/null 2>&1; then
+            echo "Release $tag already exists, so nothing was published. Raise the version to publish a new build."
+            exit 0
+          fi
           cat downloads/SHA256SUMS-*.txt > downloads/SHA256SUMS.txt
           rm downloads/SHA256SUMS-*.txt
-          tag="${GITHUB_REF_NAME}"
-          notes=packaging/RELEASE_NOTES.md
-          if gh release view "$tag" > /dev/null 2>&1; then
-            gh release upload "$tag" downloads/* --clobber
-          else
-            gh release create "$tag" downloads/* --title "Othello ${tag#v}" --notes-file "$notes" --prerelease
-          fi
+          ls -la downloads
+          gh release create "$tag" downloads/* --target "$GITHUB_SHA" --title "Othello ${version} (test build)" \
+            --notes-file packaging/RELEASE_NOTES.md --prerelease

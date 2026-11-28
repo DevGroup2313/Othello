@@ -301,6 +301,6 @@ To build the app for the computer you are on (macOS, Windows or Linux), with `py
 python packaging/build_app.py --platform macos-arm64
 ```
 
-The platform is one of `macos-arm64`, `macos-x64`, `windows-x64` or `linux-x64`; Windows also needs Inno Setup 6. The result lands in `out/`. GitHub does the same in `.github/workflows/build-apps.yml` for every push, and publishes a release for every tag such as `v0.2.0`.
+The platform is one of `macos-arm64`, `macos-x64`, `windows-x64` or `linux-x64`; Windows also needs Inno Setup 6. The result lands in `out/`. GitHub does the same in `.github/workflows/build-apps.yml` for every push. A push to the main branch also publishes a release, once for each version number in `othello/__init__.py`; raise the number to publish a new build.
 
 Layout: `othello/desktop.py` (the app window and self-test), `othello/engine.py` (built-in engine and model downloads), `packaging` (build recipe, engine pins, installer), `othello/collectors` (RSS, GDELT, imports), `othello/readers` and `othello/reading.py` (text, picture and video readers), `othello/processing` (copies, translation, entities), `othello/clustering.py`, `othello/social_rank.py`, `othello/stories.py`, `othello/pipeline.py`, `othello/jobs.py`, `othello/models` (connectors, keys, prices), `othello/web` (API and the HTML interface), `othello/migrations` (database schema), `tests`.
