@@ -42,7 +42,7 @@ helper into an operating-system sandbox would be a later step.
 3. **Research through Clavis.** Each article is read through Clavis's research service. Clavis honours robots.txt,
    waits between requests to one site and keeps nothing. Clavis then looks for up to four more outlets' reports of
    the same event, inside the event's dates (from a day before its first report to two days after its last): GDELT's
-   news index, Wikipedia's daily Current events pages (each item there names the outlets that reported it), and the
+   15-minute files kept on your computer (see below), GDELT's news search, Wikipedia's daily Current events pages (each item there names the outlets that reported it), and the
    news sitemaps of the outlets you follow that are not in the event yet. One report per outlet is read. Anything a
    search could not do (for example "gdelt: HTTP 429") is shown after the run as a search note, so an empty result
    always says why. A model lists each article's claims. Only claims, quotes of at most about 25 words and links are kept:
@@ -104,13 +104,37 @@ The host starts Clavis's research service on 127.0.0.1 with a key made new at ev
 
 | Ability | What it does |
 |---|---|
-| news | Other outlets' reports of one event, inside a date window: GDELT (one request every 5.5 seconds, as GDELT asks), Wikipedia's Current events pages for those days (seven at most, asked in series), and outlets' news sitemaps, only as their robots.txt lists them. Only headlines, links and dates come back. |
+| news | Other outlets' reports of one event, inside a date window: GDELT's 15-minute files kept on this computer (below), GDELT's search (one request every 5.5 seconds, as GDELT asks), Wikipedia's Current events pages for those days (seven at most, asked in series), and outlets' news sitemaps, only as their robots.txt lists them. Only headlines, links and dates come back. |
 | search | Asks GDELT, Wikipedia, Hacker News and Marginalia, the same open indexes as Clavis's page. |
 | read | Fetches one page if robots.txt allows. Returns its main text, headline, date, authors and cited links; keeps nothing. Refuses local addresses. |
 | browse | Opens a research window for a person, with the Save to Othello panel. |
 
 Clavis names itself with a contact address, as Wikimedia's API rules ask ("Clavis (https://github.com/DevGroup2313/Clavis-Othello; reads pages for a person)"),
 and waits out a "too many requests" answer once, for as long as the site asks, before giving up.
+
+### GDELT's 15-minute files
+
+GDELT publishes, every 15 minutes, a file of the articles it saw: about a thousand rows, each with the article's
+address, the outlet, the time and the page title. While Othello is open, Clavis downloads each new file (about 4 MB,
+so roughly 400 MB a day), checks it against the checksum GDELT publishes, and keeps only the address, outlet, title
+and time of each article (about 2 MB an hour), for 4 days. On first start it fills the last 24 hours, one file at a
+time. The news search looks here first, with no request to anyone, so it still works when GDELT's search service
+refuses a busy shared address. Distinct headlines come before copies of one agency story, and each find says how many
+other outlets carried the same headline.
+
+GDELT's terms allow "unlimited and unrestricted use" of its data with "a citation to the GDELT Project and a link"
+(gdeltproject.org/about.html). Othello shows "The GDELT Project" with its link on Stage 1, and after any research that
+used GDELT's data. To turn the files off, start Othello with `OTHELLO_GDELT_FILES=0`; `OTHELLO_GDELT_HOURS` sets how far
+back the first start fills (24 by default, 96 at most).
+
+**Why this was added.** From the cloud computer used to build Othello, GDELT's search and Wikipedia's API refused
+almost every request (429, "too many requests"), because that computer's internet address is shared with many other
+users; Wikimedia's own limiter said so in its replies. Nothing was done to hide or change the address. On 22 December
+2026, the same computer downloaded 4 GDELT files in 13 seconds (4,067 articles), and research on a real story from that
+hour found 4 other outlets (The Boston Globe, Vibe, the Pasadena Star-News, the Hexham Courant) where it had always
+found none. Three pages from one newspaper group gave almost no text (probably a consent page); Clavis reports that
+and does not work around it. On your own computer, whose address is not shared, GDELT's search and Wikipedia should
+also answer; that is still to be confirmed.
 
 The research window for X and TikTok opens inside Othello's own window system, so your sign-ins are kept in
 Othello's browser storage, beside the main window's. It is not available when Othello runs in a web browser
@@ -141,12 +165,12 @@ instead.
 python -m pytest v2/tests
 ```
 
-Seventeen tests run. One test covers the whole path: real helper programs, the real Clavis service, three stand-in
+Eighteen tests run. One test covers the whole path: real helper programs, the real Clavis service, three stand-in
 news sites and a stand-in model. It goes from collection to the Stage 2 brief and checks the keys, the hand-over files
 and that no article text is stored. Others check that research adds other outlets found by the news search (one per
 outlet, inside the event's dates) and that the host starts Clavis itself and removes its key file when it stops.
-Clavis's own tests run inside `vendor/clavis-othello`: `python3 -I tests/t_news.py`, `t_service.py`, `t_research.py`
-and `t_web_get.py`.
+Clavis's own tests run inside `vendor/clavis-othello`: `python3 -I tests/t_news.py`, `t_gdelt_files.py`, `t_service.py`,
+`t_research.py` and `t_web_get.py`.
 
 ## Model tests and default models
 

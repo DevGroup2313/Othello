@@ -517,7 +517,8 @@ def test_research_adds_other_outlets_found_by_the_news_search(tmp_path):
                 {"source": "wikipedia current events", "title": "A strike kills three", "url": "https://paper.example/x",
                  "site": "paper.example", "outlet": "The Paper", "date": "2026-12-21", "date_is": "the day Wikipedia's Current events lists it"},
                 {"source": "gdelt", "title": "Strike kills three", "url": "https://a.example/1", "site": "a.example"},
-            ], "problems": {"sitemap c.example": "no news sitemap is listed in its robots.txt"}}
+            ], "problems": {"sitemap c.example": "no news sitemap is listed in its robots.txt"},
+               "credit": "The GDELT Project, https://www.gdeltproject.org/"}
 
     sb = Sandbox(tmp_path / "stage1", [], stage="stage1")
     db = Store(sb.path("data", "s.sqlite3"))
@@ -542,6 +543,7 @@ def test_research_adds_other_outlets_found_by_the_news_search(tmp_path):
     assert out["extra_found"] == 2 and out["search_notes"] == ["sitemap c.example: no news sitemap is listed in its robots.txt"]
     row = db.one("SELECT a.time_is, o.name FROM articles a JOIN outlets o ON o.id = a.outlet_id WHERE a.url = 'https://paper.example/x'")
     assert row["time_is"] == "the day Wikipedia's Current events lists it" and row["name"] == "The Paper"
+    assert out["credit"] == "The GDELT Project, https://www.gdeltproject.org/"     # GDELT's terms: credit and link
 
 
 def test_the_host_starts_clavis_itself_and_hands_its_address_to_the_stages(tmp_path):
@@ -557,6 +559,7 @@ def test_the_host_starts_clavis_itself_and_hands_its_address_to_the_stages(tmp_p
         with urllib.request.build_opener(urllib.request.ProxyHandler({})).open(req, timeout=10) as r:
             st = json.loads(r.read())
         assert "news" in st["abilities"] and st["browse"] is False        # no research window until Othello's window opens
+        assert st["gdelt_files"] is None                                  # not asked for here: no downloads in tests
         assert c.browse("https://x.com/search?q=a", {"to": "http://127.0.0.1:1/c"}) is False
         made = []
         class Win:
@@ -572,3 +575,12 @@ def test_the_host_starts_clavis_itself_and_hands_its_address_to_the_stages(tmp_p
     finally:
         c.stop()
     assert not Path(info["file"]).exists()
+
+
+def test_gdelt_files_are_on_unless_turned_off():
+    from v2.clavis import gdelt_files_setting
+    assert gdelt_files_setting({}) == {"keep_days": 4, "backfill_hours": 24.0}
+    assert gdelt_files_setting({"OTHELLO_GDELT_FILES": "0"}) is None and gdelt_files_setting({"OTHELLO_GDELT_FILES": "off"}) is None
+    assert gdelt_files_setting({"OTHELLO_GDELT_HOURS": "6"})["backfill_hours"] == 6.0
+    assert gdelt_files_setting({"OTHELLO_GDELT_HOURS": "9999"})["backfill_hours"] == 96.0
+    assert gdelt_files_setting({"OTHELLO_GDELT_HOURS": "soon"})["backfill_hours"] == 24.0

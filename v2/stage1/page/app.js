@@ -38,6 +38,7 @@ function summary(r) {
   if (r.errors && r.errors.length) parts.push("problems: " + r.errors.map(e => typeof e === "string" ? e : `${e.source}: ${e.error}`).join("; "));
   if (r.window) parts.push(`searched ${r.window.from} to ${r.window.to}`);
   if (r.search_notes && r.search_notes.length) parts.push("search notes: " + r.search_notes.join("; "));
+  if (r.credit) parts.push("some reports found through " + r.credit);
   return parts.join(", ");
 }
 
@@ -49,7 +50,8 @@ async function sources() {
   fill(view,
     h("div", { class: "panel" }, h("strong", {}, "Clavis: "), s.clavis.ok ? h("span", { class: "chip ok" }, "built in, research service ready")
       : h("span", { class: "chip bad" }, s.clavis.error || "not reachable"),
-      h("div", { class: "small soft" }, "Othello reads pages and searches only through Clavis, which Othello starts itself. Clavis honours each site's robots.txt, waits between requests to a site, and finds other outlets' reports of an event through GDELT, Wikipedia's Current events pages and the outlets' own news sitemaps.")),
+      h("div", { class: "small soft" }, "Othello reads pages and searches only through Clavis, which Othello starts itself. Clavis honours each site's robots.txt, waits between requests to a site, and finds other outlets' reports of an event through GDELT, Wikipedia's Current events pages and the outlets' own news sitemaps."),
+      gdeltLine(s.clavis.gdelt_files)),
     h("div", { class: "row" }, h("button", { class: "primary", onclick: () => run("/api/collect", {}) }, "Collect headlines"),
       h("button", { onclick: () => run("/api/overlaps", {}) }, "Find events several outlets report"),
       h("button", { onclick: async () => { const r = await api("/api/handover", {}); say(jobEl, `Sent ${r.events} events to Stage 2.`); } }, "Send events to Stage 2")),
@@ -178,3 +180,12 @@ async function record() {
 
 T.pick(T.start);
 poll();
+
+// GDELT's 15-minute files, kept by Clavis: what they cover, and the credit GDELT's terms ask for
+function gdeltLine(g) {
+  if (!g) return h("div", { class: "small soft" }, "GDELT's 15-minute files: off.");
+  const when = t => (t || "").slice(0, 16).replace("T", " ");
+  const what = g.articles ? `${g.articles.toLocaleString()} articles kept, ${when(g.from)} to ${when(g.to)} UTC` : "being downloaded, none kept yet";
+  return h("div", { class: "small soft" }, `GDELT's 15-minute files: ${what}${g.last_problem ? " (last problem: " + g.last_problem + ")" : ""}. Data: `,
+    link("https://www.gdeltproject.org/", "The GDELT Project"), ".");
+}

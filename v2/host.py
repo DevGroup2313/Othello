@@ -304,8 +304,9 @@ class Host:
         self.shell.serve(shell_port)
         self.gw.serve(0)
         if self.builtin_clavis:
-            from v2.clavis import BuiltInClavis
-            self.clavis = BuiltInClavis(self.data / "clavis", log=lambda m: self.record.add("clavis", "system", note=m))
+            from v2.clavis import BuiltInClavis, gdelt_files_setting
+            self.clavis = BuiltInClavis(self.data / "clavis", log=lambda m: self.record.add("clavis", "system", note=m),
+                                        gdelt_files=gdelt_files_setting())
             info = self.clavis.start()
             if info:
                 self.clavis_service, self.clavis_file = info["url"], info["file"]

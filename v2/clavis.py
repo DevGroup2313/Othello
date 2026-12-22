@@ -6,6 +6,10 @@ commit; Clavis is "All rights reserved", and its notice stays with its files). O
 it loads two files from that folder.
 
 - platforms/desktop/service.py: search, news search, reading a page (robots.txt honoured), on 127.0.0.1 with a key.
+  Othello also turns on its index of GDELT's 15-minute files (credited to The GDELT Project,
+  https://www.gdeltproject.org/): about 4 MB downloaded every 15 minutes while Othello is open, the last 24 hours
+  filled at first, 4 days kept, only each article's address, outlet, title and time. OTHELLO_GDELT_FILES=0 turns it
+  off.
 - platforms/desktop/research.py: the research window, where a person browses X or TikTok themselves, signed in with
   their own account, and presses "Save to Othello" on the posts they choose.
 
@@ -48,8 +52,9 @@ def _load(name: str, path: Path):
 class BuiltInClavis:
     """Clavis's service, run inside Othello's host process."""
 
-    def __init__(self, folder: Path, log: Callable[[str], None] | None = None):
+    def __init__(self, folder: Path, log: Callable[[str], None] | None = None, gdelt_files: dict | None = None):
         self.folder = Path(folder)
+        self.gdelt_files = gdelt_files
         self.log = log or (lambda msg: None)
         self.service = None
         self.research = None
@@ -78,7 +83,8 @@ class BuiltInClavis:
         self.service = _load("othello_clavis_service", desktop / "service.py")
         self.research = _load("othello_clavis_research", desktop / "research.py")
         # browse is offered only once Othello's own window is open (attach_window); until then, /v1/browse says so
-        info = self.service.start(str(self.folder), agent="Clavis", browse=None, port=0)
+        info = self.service.start(str(self.folder), agent=f"Clavis/{self.service.VERSION}", browse=None, port=0,
+                                  gdelt_files=self.gdelt_files)
         if not info or "file" not in info:
             self.log("Clavis's service did not start")
             return None
@@ -115,3 +121,15 @@ class BuiltInClavis:
                 Path(self.info["file"]).unlink()
             except OSError:
                 pass
+
+
+def gdelt_files_setting(env=None) -> dict | None:
+    """GDELT's 15-minute files: on unless OTHELLO_GDELT_FILES=0; OTHELLO_GDELT_HOURS sets how far back to fill."""
+    env = os.environ if env is None else env
+    if str(env.get("OTHELLO_GDELT_FILES", "1")).strip().lower() in ("0", "no", "off", "false"):
+        return None
+    try:
+        hours = max(0.0, min(96.0, float(env.get("OTHELLO_GDELT_HOURS") or 24)))
+    except ValueError:
+        hours = 24.0
+    return {"keep_days": 4, "backfill_hours": hours}

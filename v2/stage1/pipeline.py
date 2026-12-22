@@ -249,6 +249,8 @@ class Stage1:
                         raise
                     # an older Clavis without the news search: its general search, as before
                     res = self.clavis.search(query, ["gdelt", "hn"], 10)
+                if res.get("credit"):
+                    out["credit"] = res["credit"]      # GDELT's terms: a citation and a link wherever its data is used
                 for name, problem in (res.get("problems") or {}).items():
                     note = f"{name}: {problem}"
                     if note not in out["search_notes"]:
