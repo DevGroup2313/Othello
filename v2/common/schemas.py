@@ -21,10 +21,12 @@ SCHEMAS = {
             "text": STR, "number": STR_OR_NULL, "who": STR, "quote": STR_OR_NULL})},
         "sources_cited": STRS, "wire_credit": STR_OR_NULL}),
     "compare": _obj({
-        "agreed": {"type": "array", "items": _obj({"claim": STR, "outlets": STRS})},
-        "conflicts": {"type": "array", "items": _obj({
-            "topic": STR, "versions": {"type": "array", "items": _obj({"outlet": STR, "says": STR})}, "outliers": STRS})},
-        "only_one": {"type": "array", "items": _obj({"outlet": STR, "claim": STR})}}),
+        # caps keep a long answer from being cut off by the token limit (seen with 4B models on 36 live claims)
+        "agreed": {"type": "array", "maxItems": 10, "items": _obj({"claim": STR, "outlets": STRS})},
+        "conflicts": {"type": "array", "maxItems": 6, "items": _obj({
+            "topic": STR, "versions": {"type": "array", "maxItems": 8, "items": _obj({"outlet": STR, "says": STR})},
+            "outliers": STRS})},
+        "only_one": {"type": "array", "maxItems": 12, "items": _obj({"outlet": STR, "claim": STR})}}),
     "queries": _obj({"queries": {"type": "array", "items": STR, "maxItems": 5}}),
     "social_read": _obj({
         "stance": {"type": "string", "enum": ["supports", "questions", "opposes", "neutral", "unclear"]},

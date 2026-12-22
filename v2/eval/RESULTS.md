@@ -97,52 +97,105 @@ The live articles are longer, so they take about three to four times as long as 
 
 Six posts are too few to rank these models with confidence. One post more or less right moves a score by 0.17.
 
+## Live news test: one real event, read end to end
+
+The fictional set was too tidy, so every model was also given one real event from start to finish. The event was
+the US strike that killed three Iranians and an Iraqi on the Basra to Baghdad highway (22 December 2026). It was
+reported by The Guardian, Fox News and CBS News. Al Jazeera also covered it, but its robots.txt asks robots not to
+read the page, so Clavis did not read it. Each model listed the claims in all three articles, then compared its own
+claims, as the app does. The right answers below are my own reading of the three articles. A person may weigh them
+differently.
+
+**What a careful reading finds.** All three outlets agree that three Iranians were killed (The Guardian and CBS add
+an Iraqi). There is one real difference. The Guardian says the US "has claimed responsibility". CBS says the US "has
+not officially claimed responsibility", although a US official told Axios that it was responsible. Fox credits the
+US role to Axios. This is one account against another, so no outlet should be called an outlier.
+
+| Model | Claims marked "check" | Read CBS's point on responsibility correctly | Found the responsibility difference | Outlets wrongly flagged | Seconds to compare (this computer) |
+|---|---|---|---|---|---|
+| Claude Haiku | 0 of 35 | Yes | Yes | 0 | not measured |
+| Claude Sonnet | 0 of 36 | Yes | Yes | 0 | not measured |
+| Qwen3 1.7B (2 reading runs, 4 comparing runs) | 4 to 6 of about 24 | No ("U.S. claims responsibility") | No | 0 to 3 per run | 44 to 74 |
+| Qwen3-VL 4B | 0 of 36 | Yes | No | 2 | 445 |
+| Qwen3 4B Instruct 2507 | 2 of 34 | Yes | No | 0 | 350 |
+
+What this shows:
+
+* **Qwen3 1.7B does not hold up on real news.** It reversed one fact ("the US and Israel accuse Iran of terrorism",
+  when the article says Iran accused the US). The quote check caught that one, because the quote was not in the
+  article. It also misread CBS on responsibility, which no check can catch. In every run its comparison set claims
+  about different incidents side by side as if they conflicted. In three of its four comparing runs it flagged Fox
+  News or CBS wrongly.
+* **A weak reader misleads even a strong comparer.** When Claude Haiku and Claude Sonnet were given Qwen3 1.7B's
+  claims instead of their own, both flagged Fox News wrongly. The error came from the misread CBS claim. Claim
+  listing therefore matters as much as comparison.
+* **Of the open models, only Qwen3 4B Instruct 2507 flagged no outlet wrongly.** It read every article accurately,
+  but it missed the responsibility difference and listed some points as conflicts that are not. Qwen3-VL 4B read
+  accurately too, but it flagged Fox News twice without reason.
+* **Two faults in the app were found and fixed.** First, the 4B models' comparisons were longer than the answer
+  limit and were cut off. The app would have shown an empty comparison without saying why. The limit is now higher,
+  the answer's lists are capped, and a cut-off answer is reported so a person can compare by hand. Second, the claim
+  check now accepts figures written as words ("three" for 3) and quotes taken from the headline.
+* **One event is not enough to rank the 4B models.** Their difference here (0 against 2 wrong flags) could be
+  chance. It is consistent with the fictional set, where Qwen3 4B Instruct 2507 also did slightly better at
+  comparing.
+
 ## What the results show
 
-1. **The Claude models all scored full marks.** The test set is too easy to separate Haiku, Sonnet and Opus at low
-   effort. The useful finding is that Claude Haiku, the smallest Claude model tested, did every Stage 1 task
-   without error, including the three live articles.
-2. **Qwen3 1.7B with the schema is the weakest model that kept quality.** It found about nine in ten key claims,
-   invented no figures and changed no quotes on the test articles. It found every planted conflict and named the
-   right outlier. With the app's rule 1 it flagged no outlet wrongly. Its main loss is that it lists few points
-   that only one outlet reported (about one in five, against all of them for Claude).
-3. **Below that size, quality drops too far.** Qwen3 0.6B and Gemma 3 1B changed many quotes, put in figures
-   that were not in the article, and missed outliers. The schema made their JSON valid but did not stop them
-   inventing. These models are not suitable for Stage 1.
-4. **The schema matters most for mid-size models.** Without it, Qwen3 1.7B wrote broken JSON for three of the
-   nine articles (quotation marks inside its answers). With it, all nine were valid, and the share of key claims
-   found rose from about 0.59 to 0.91.
-5. **The 4B models come closest to Claude Haiku on this set.** Qwen3 4B Instruct 2507 and Qwen3-VL 4B (the model
-   Othello v1 already downloads) found almost every key claim. Qwen3 4B Instruct 2507 also found most
-   single-outlet points. On this computer both were about three to four times slower than Qwen3 1.7B.
-6. **The checks catch real mistakes.** The quotes still marked "not word for word" were genuine errors. One model
-   joined two parts of a quote and dropped the words between them. Another turned reported speech ("she said she
-   had never seen the water so high") into a direct quote that the article does not contain.
+1. **On tidy fictional articles, every Claude model scored full marks.** That set is too easy to separate Haiku,
+   Sonnet and Opus at low effort. On the live event, Claude Haiku, the smallest Claude model tested, was as accurate
+   as Claude Sonnet. Claude Opus was not run on the live event.
+2. **Qwen3 0.6B and Gemma 3 1B are not suitable.** They changed many quotes and added figures that were not in the
+   article, even on the tidy set. The schema made their JSON valid but did not stop them inventing.
+3. **Qwen3 1.7B passed the tidy set but failed on real news.** With the schema it found about nine in ten key claims
+   on the fictional articles. On the live event it misread facts in both reading runs and flagged outlets wrongly in three of four comparing
+   runs. It is
+   not recommended for Stage 1.
+4. **The weakest open model that kept quality was Qwen3 4B Instruct 2507.** It was accurate in both tests and
+   flagged no outlet wrongly on the live event. Its weakness is that it misses some real differences and lists some
+   false ones. A person should still review its comparisons.
+5. **The schema matters for mid-size models.** Without it, Qwen3 1.7B wrote broken JSON for three of nine fictional
+   articles. With it, all nine were valid.
+6. **The checks catch real mistakes, but not all of them.** The quote check caught a joined quote, reported speech
+   turned into a direct quote, and a reversed accusation. It cannot catch a wrong summary that contains no figure or
+   quote, such as the misread CBS claim.
+
+## Safeguards added because of these tests
+
+* A flag raised by a model is shown at once as "to review". It counts in the outlet's profile only after a person
+  keeps it. Nothing is hidden: every flag stays visible with every outlet's version.
+* An outlet is flagged only on a point where it gave its own version, and never when it is one against one.
+* A claim marked "check" is left out of the automatic comparison.
+* A comparison that comes back cut off or incomplete is reported, not shown as empty.
 
 ## Default models chosen
 
 | Task | Default | Reason |
 |---|---|---|
-| Stage 1: list claims | Qwen3 1.7B (built in) | Weakest model that kept quality |
-| Stage 1: compare outlets | Qwen3 1.7B (built in) | Finds conflicts and outliers; misses some single-outlet points |
-| Stage 1: choose searches | Qwen3 1.7B (built in) | Not scored (there is no single right answer) |
+| Stage 1: list claims | Qwen3 4B Instruct 2507 (built in) | Weakest open model that read the live articles accurately |
+| Stage 1: compare outlets | Qwen3 4B Instruct 2507 (built in) | The only open model with no wrong flags on the live event |
+| Stage 1: choose searches | Qwen3 4B Instruct 2507 (built in) | Not scored (there is no single right answer) |
 | Stage 2: read a post | Qwen3-VL 4B (built in) | Posts can include screenshots, and this model can see pictures |
 | Stage 2: write the brief | Qwen3-VL 4B (built in) | Not scored in this test |
 
-Each task can be changed in Settings. A person who wants more single-outlet points can choose Qwen3 4B Instruct
-2507 for "compare outlets", or a Claude model through an API key. Both open models are in the built-in list with
-pinned file checksums, and Settings has a Download button for each.
+Each task can be changed in Settings. For the most reliable comparisons, Claude Haiku (with an Anthropic key) was
+the weakest model that got the live event fully right. Qwen3 4B Instruct 2507 is about 2.5 GB to download once.
+Settings has a Download button for it.
 
 ## Limits
 
-* The test set is small: nine articles, three comparisons, six posts and three live articles.
-* The fictional articles were written for this test. Real reporting is often less tidy, so real scores may be lower.
-* The live check counts only figures and quotes that are not in the article. It does not measure how many key
-  claims were missed, because the live articles have no hand labels.
+* The fictional set is small: nine articles, three comparisons and six posts. It was written for this test and is
+  tidier than real reporting.
+* The live test is one event read by each model, plus three single articles. The right answers are my reading, not
+  an independent panel's.
 * "Choose searches" and "write the brief" were not scored for any model.
-* Each model was run once. Speeds are from a computer with no graphics card.
+* Each model was run once, except Qwen3 1.7B on the live event (two reading runs and four comparing runs). Speeds are from a computer with no
+  graphics card; a Mac with an Apple chip is likely to be faster, but I did not measure it.
 * Gemma 3 1B was not tested with the schema or on Stage 2 reading, because it had already changed too many quotes.
-* Qwen3-VL 4B was not run on the live articles, to save time; it ran last and is the slowest model tested.
+* The comparison prompt was tightened after the fictional runs ("a conflict is two or more versions of the same
+  point"). The live comparisons used the new prompt. Qwen3 4B Instruct 2507's three
+  fictional comparisons were run again with the new prompt and gave the same scores; the other models' fictional
+  comparisons were not re-run.
 
 ## How to run the test again
 

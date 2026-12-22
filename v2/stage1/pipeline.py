@@ -139,6 +139,7 @@ class Stage1:
                                  max_tokens=1800)
         data = parse_json_reply(reply["text"])
         claims = data.get("claims") if isinstance(data, dict) else data
+        seen = "\n".join([page.get("title") or "", article.get("headline") or "", page["text"]])   # all the model was shown
         n = 0
         for c in (claims or [])[:12]:
             if not isinstance(c, dict) or not c.get("text"):
@@ -150,7 +151,7 @@ class Stage1:
                         "created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                         (event_id, article["id"], c.get("type"), str(c["text"])[:600],
                          str(c["number"])[:60] if c.get("number") not in (None, "", "null") else None,
-                         str(c.get("who") or "")[:120] or None, quote, 1 if prompts.grounded(c, page["text"]) else 0,
+                         str(c.get("who") or "")[:120] or None, quote, 1 if prompts.grounded(c, seen) else 0,
                          reply["model"], now()))
             n += 1
         return n, data if isinstance(data, dict) else {}, reply
@@ -262,8 +263,11 @@ class Stage1:
         else:
             try:
                 reply = self.models.chat("compare", prompts.COMPARE_SYSTEM, prompts.compare_user(event["title"], per),
-                                         max_tokens=2000)
-                result = prompts.check_comparison(parse_json_reply(reply["text"]))
+                                         max_tokens=3500)
+                parsed = parse_json_reply(reply["text"])
+                if not (isinstance(parsed, dict) and all(isinstance(parsed.get(k), list) for k in ("agreed", "conflicts", "only_one"))):
+                    raise ValueError("the model's answer was cut off or incomplete")   # never shown as "nothing agreed"
+                result = prompts.check_comparison(parsed)
                 method = reply["model"]
             except (ServiceError, ValueError) as e:   # no model: the claims stay side by side for a person to compare
                 result = {"agreed": [], "conflicts": [], "only_one": [],
@@ -322,11 +326,14 @@ class Stage1:
                                 "ORDER BY f.id DESC", (o["id"],))
             ground = self.db.one("SELECT COUNT(*) AS n, SUM(grounded) AS g FROM claims c JOIN articles a ON a.id = c.article_id "
                                  "WHERE a.outlet_id = ?", (o["id"],))
-            open_flags = [f for f in flags if f["status"] != "dismissed"]
+            # A model's flag is shown at once but counts in the profile only after a person keeps it: in the live
+            # test, small models paired claims about different incidents and flagged outlets wrongly.
+            kept = [f for f in flags if f["status"] == "confirmed"]
+            waiting = [f for f in flags if f["status"] == "open"]
             agree = agreed.get(o["domain"], 0)
             out.append({**o, **s, "first_to_report": firsts.get(o["id"], 0), "reads": reads, "wire_credits": wires,
-                        "agreed_points": agree, "outlier_points": len(open_flags),
-                        "agreement_rate": round(agree / (agree + len(open_flags)), 2) if agree + len(open_flags) else None,
+                        "agreed_points": agree, "outlier_points": len(kept), "flags_to_review": len(waiting),
+                        "agreement_rate": round(agree / (agree + len(kept)), 2) if agree + len(kept) else None,
                         "claims": ground["n"], "claims_grounded": ground["g"] or 0, "flags": flags[:50]})
         return out
 

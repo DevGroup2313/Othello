@@ -31,6 +31,8 @@ You get each outlet's claims. Find:
   and list as "outliers" the outlets whose version disagrees with most others (leave it empty when it is
   one against one).
 - "only_one": claims that only one outlet reports (not a conflict, just not confirmed).
+A conflict is two or more versions of the SAME point; claims about different incidents or topics are not a
+conflict. Keep each item to one short sentence.
 Use the outlets' domain names exactly as given. Do not judge which outlet is right; only describe.
 Return JSON: {"agreed": [{"claim": "...", "outlets": ["..."]}], "conflicts": [{"topic": "...", "versions":
 [{"outlet": "...", "says": "..."}], "outliers": ["..."]}], "only_one": [{"outlet": "...", "claim": "..."}]}"""
@@ -56,7 +58,7 @@ def grounded(claim: dict, text: str) -> bool:
     """A claim is grounded when its figures appear in the article, and its quote (if any) appears word for word."""
     body = norm(text)
     figs = numbers(str(claim.get("number") or ""))
-    if figs and not figs & numbers(text):
+    if figs and not figs & numbers(text, words_too=True):
         return False
     quote = norm(str(claim.get("quote") or "")).strip(" \"'“”.,;:…")   # end punctuation may differ from the article
     if quote and len(quote) > 8:   # quotation marks inside the quote may differ; the words may not

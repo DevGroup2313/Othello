@@ -52,7 +52,9 @@ helper into an operating-system sandbox would be a later step.
 5. **Outlet profiles.** Each outlet's profile builds up as events are researched. It shows articles, events,
    "first to report", agreement, and the points where the outlet's account differed from most others. Each point is
    listed with the other versions, and a person can keep the flag or mark it "not a real difference". Following your
-   choice, nothing is hidden: an outlier is flagged, not removed. A difference is not proof of error.
+   choice, nothing is hidden: an outlier is flagged, not removed. A flag raised by a model is shown at once as "to
+   review", but it counts in the outlet's figures only after a person keeps it, because models can be wrong (see the
+   live test in `v2/eval/RESULTS.md`). A difference is not proof of error.
 6. **Send events to Stage 2.**
 
 Every step works without a model. When no model is chosen, pages are still read and claims can be added and compared
@@ -124,8 +126,11 @@ that no article text is stored. Clavis's own tests are run with `python3 -I test
 ## Model tests and default models
 
 Stage 1 was tested with Claude Haiku, Claude Sonnet and Claude Opus (low effort), and with open models from Hugging
-Face, from Qwen3 0.6B up to 4B. The smallest model that kept quality was **Qwen3 1.7B**, when its answers are kept
-to each task's JSON shape (Othello now asks local models for this). It is the default for the Stage 1 tasks. Stage 2
-uses Qwen3-VL 4B by default, because saved posts can include screenshots. Both are in Settings, under "Built-in AI",
-with a Download button. Every task can be given another model in Settings. The method, the scores and the limits of
-the test are in `v2/eval/RESULTS.md`.
+Face, from Qwen3 0.6B up to 4B. It was tested on fictional articles with known answers, and on one real event read
+from start to finish. Qwen3 1.7B did well on the fictional articles but misread facts and flagged outlets wrongly
+on real news. The smallest open model that kept quality was **Qwen3 4B Instruct 2507**, with its answers kept to
+each task's JSON shape (Othello now asks local models for this). It is the default for the Stage 1 tasks. Claude
+Haiku was the smallest Claude model tested, and it got the real event fully right. Stage 2 uses Qwen3-VL 4B by
+default, because saved posts can include screenshots. Both open models are in Settings, under "Built-in AI", with
+a Download button. Every task can be given another model in Settings. The method, the scores and the limits of the
+test are in `v2/eval/RESULTS.md`.

@@ -96,15 +96,15 @@ CATALOG: dict[str, CatalogModel] = {m.id: m for m in (
         source=f"{HF}/Qwen/Qwen3-VL-4B-Instruct-GGUF", licence="Apache-2.0"),
     CatalogModel(
         id="qwen3-1.7b", name="Qwen3 1.7B", role="chat", reasoning_off=True,
-        about="Optional, text only. The smallest model that did Othello v2's Stage 1 tests well (listing claims, "
-              "comparing outlets) when its answers are kept to each task's shape. Fast on most computers.",
+        about="Optional, text only, and fast. It did well on Othello v2's tidy test articles, but on real news it "
+              "misread some facts and flagged outlets wrongly, so it is not recommended for comparing outlets.",
         files=(_hf(*_Q17, "Qwen3-1.7B-Q8_0.gguf", 1834426016,
                    "061b54daade076b5d3362dac252678d17da8c68f07560be70818cace6590cb1a"),),
         source=f"{HF}/Qwen/Qwen3-1.7B-GGUF", licence="Apache-2.0"),
     CatalogModel(
         id="qwen3-4b-2507", name="Qwen3 4B Instruct 2507", role="chat",
-        about="Optional, text only. Did Othello v2's Stage 1 tests best among the open models tried, but about "
-              "three times slower than Qwen3 1.7B on the same computer.",
+        about="Optional, text only. With Qwen3-VL 4B, the best open model in Othello v2's Stage 1 tests on real "
+              "news. It lists more points that only one outlet reported. Needs about as much memory as Qwen3-VL 4B.",
         files=(_hf(*_Q4I, "Qwen3-4B-Instruct-2507-Q4_K_M.gguf", 2497281120,
                    "3605803b982cb64aead44f6c1b2ae36e3acdb41d8e46c8a94c6533bc4c67e597"),),
         source=f"{HF}/unsloth/Qwen3-4B-Instruct-2507-GGUF", licence="Apache-2.0"),

@@ -46,9 +46,9 @@ TASKS = {
     "social_brief": "Stage 2: write the social listening brief",
 }
 DEFAULT_PROFILE = {
-    # Stage 1 tasks: the smallest model that kept quality in v2/eval/RESULTS.md. Stage 2 can be given screenshots,
-    # so it uses the model that can see pictures.
-    "models": {task: {"provider": "builtin", "model": "qwen3-1.7b" if task in ("extract", "compare", "queries")
+    # Stage 1 tasks: the smallest open model that kept quality on real news in v2/eval/RESULTS.md. Stage 2 can be
+    # given screenshots, so it uses the model that can see pictures.
+    "models": {task: {"provider": "builtin", "model": "qwen3-4b-2507" if task in ("extract", "compare", "queries")
                       else "qwen3-vl-4b"} for task in TASKS},
     "connections": {"ollama": "http://127.0.0.1:11434", "openai_compat": ""},
 }

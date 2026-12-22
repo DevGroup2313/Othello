@@ -298,6 +298,9 @@ def test_the_whole_path_through_sandboxed_helpers_and_clavis(tmp_path, monkeypat
         conflict = ev["comparison"]["conflicts"][0]
         assert conflict["outliers"] == ["127.0.0.3"] and len(conflict["versions"]) == 3   # flagged, not removed
         profiles = {p["domain"]: p for p in call(s1, "/api/outlets", token=t1)[1]["outlets"]}
+        assert profiles["127.0.0.3"]["flags_to_review"] == 1 and profiles["127.0.0.3"]["outlier_points"] == 0
+        call(s1, "/api/flags/decide", {"id": profiles["127.0.0.3"]["flags"][0]["id"]}, token=t1)   # a person keeps it
+        profiles = {p["domain"]: p for p in call(s1, "/api/outlets", token=t1)[1]["outlets"]}
         assert profiles["127.0.0.3"]["outlier_points"] == 1 and profiles["127.0.0.1"]["outlier_points"] == 0
         assert profiles["127.0.0.3"]["flags"][0]["outlet_says"] == "3,000 homes"
         assert profiles["127.0.0.1"]["first_to_report"] == 1
@@ -455,3 +458,30 @@ def test_a_claim_whose_figure_was_not_in_the_article_never_flags_an_outlet(tmp_p
                (eid, aid, text, ok))
     r = s1.compare(eid)
     assert "9,999" not in seen["user"] and r["held_back"] == 1 and "left out" in r["note"]
+
+
+def test_a_figure_written_as_a_word_in_the_article_still_counts():
+    text = "Three Iranians and an Iraqi were killed in the strike, officials said."
+    assert prompts.grounded({"number": "3"}, text)
+    assert not prompts.grounded({"number": "30"}, text)
+
+
+def test_a_cut_off_comparison_is_reported_not_shown_as_empty(tmp_path):
+    from v2.stage1.pipeline import Stage1
+    from v2.stage1.store import Store
+
+    class CutOff:
+        def chat(self, *a, **k):   # a long answer stopped by the token limit: only an inner object is complete
+            return {"model": "m", "text": '{"agreed": [{"claim": "Three killed", "outlets": ["a.example", "b.example"]}, {"claim": "Ch'}
+
+    sb = Sandbox(tmp_path / "stage1", [], stage="stage1")
+    db = Store(sb.path("data", "s.sqlite3"))
+    s1 = Stage1(sb, db, Record(sb.path("data", "r.jsonl")), None, CutOff())
+    eid = db.run("INSERT INTO events (title, created_at) VALUES ('Strike', 'now')")
+    for dom in ("a.example", "b.example"):
+        aid, _ = db.add_article(url=f"https://{dom}/1", headline="Strike", domain=dom, outlet_name=None,
+                                published_at=None, time_is="feed", language=None, source_id=None)
+        db.run("INSERT INTO claims (event_id, article_id, text, grounded, method, created_at) VALUES (?, ?, 'Three killed', 1, 'm', 'now')",
+               (eid, aid))
+    r = s1.compare(eid)
+    assert "cut off" in r["note"] and "compare by hand" in r["note"]

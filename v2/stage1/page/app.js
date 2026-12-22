@@ -138,11 +138,13 @@ function addClaim(e) {
 // ---------------------------------------------------------------- outlet profiles
 async function outlets() {
   const { outlets } = await api("/api/outlets");
-  fill(view, h("p", { class: "soft small" }, "A profile builds up as events are researched. “Differs from most” counts the points where this outlet's account disagreed with most other outlets; each is listed with the other versions so you can judge. A difference is not proof of error."),
-    h("table", {}, h("tr", {}, ["Outlet", "Articles", "Events", "First to report", "Agrees", "Differs from most", "Read through Clavis", "Credits agencies"].map(t => h("th", {}, t))),
+  fill(view, h("p", { class: "soft small" }, "A profile builds up as events are researched. “Differs from most” counts the points where this outlet's account disagreed with most other outlets and you kept the flag. Flags a model raised that you have not looked at yet are shown as “to review” and do not count. Each is listed with the other versions so you can judge. A difference is not proof of error."),
+    h("table", {}, h("tr", {}, ["Outlet", "Articles", "Events", "First to report", "Agrees", "Differs from most (kept)", "Read through Clavis", "Credits agencies"].map(t => h("th", {}, t))),
       outlets.map(o => [h("tr", {}, h("td", {}, h("strong", {}, o.name || o.domain), h("div", { class: "small soft" }, o.domain), o.owner_group ? h("div", { class: "small" }, "Owner: " + o.owner_group) : null),
         h("td", {}, o.articles), h("td", {}, o.events), h("td", {}, o.first_to_report), h("td", {}, o.agreed_points),
-        h("td", {}, o.outlier_points ? h("span", { class: "chip warn" }, o.outlier_points) : "0", o.agreement_rate !== null ? h("div", { class: "small soft" }, `agreement ${Math.round(o.agreement_rate * 100)}%`) : null),
+        h("td", {}, o.outlier_points ? h("span", { class: "chip warn" }, o.outlier_points) : "0",
+          o.flags_to_review ? h("div", { class: "small" }, `${o.flags_to_review} flag(s) to review`) : null,
+          o.agreement_rate !== null ? h("div", { class: "small soft" }, `agreement ${Math.round(o.agreement_rate * 100)}%${o.flags_to_review ? " before review" : ""}`) : null),
         h("td", { class: "small" }, Object.entries(o.reads).map(([k, v]) => h("div", {}, `${k}: ${v}`))),
         h("td", { class: "small" }, (o.wire_credits || []).join(", "))),
       o.flags.length ? h("tr", {}, h("td", { colspan: 8 }, h("details", {}, h("summary", { class: "small" }, `Differences recorded for ${o.domain}`),
