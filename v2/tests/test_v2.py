@@ -385,3 +385,29 @@ def test_stage1_still_reads_and_lists_when_no_model_is_chosen(tmp_path):
                            published_at=None, time_is="feed", language=None, source_id=None)
     db.run("INSERT INTO claims (event_id, article_id, text, method, created_at) VALUES (?, ?, '300 homes', 'person', 'now')", (eid, a2))
     assert "compare by hand" in s1.compare(eid)["note"]
+
+
+def test_the_gateway_asks_local_models_to_keep_the_json_shape_and_falls_back(tmp_path):
+    from v2.host import Gateway, Keys
+    seen = []
+
+    class P:
+        def __init__(self, refuse):
+            self.refuse = refuse
+
+        def chat(self, *, json_schema=None, **kw):
+            seen.append(json_schema)
+            if json_schema and self.refuse:
+                raise RuntimeError("this server does not take response_format")
+            return type("R", (), {"text": "{}", "model": "m"})()
+
+    keys = Keys(tmp_path)
+    g = Gateway(tmp_path, tmp_path / "profile.json", keys, factory=lambda name: P(refuse=(name == "ollama")))
+    g.save_profile({"models": {"extract": {"provider": "builtin", "model": "x"}, "compare": {"provider": "anthropic", "model": "y"},
+                               "queries": {"provider": "ollama", "model": "z"}}})
+    g.chat({"task": "extract", "json": True, "system": "s", "user": "u"})
+    assert seen[-1]["properties"]["claims"]["maxItems"] == 12          # local: the shape is kept
+    g.chat({"task": "compare", "json": True, "system": "s", "user": "u"})
+    assert seen[-1] is None                                              # Claude: asked plainly (it did not need it)
+    g.chat({"task": "queries", "json": True, "system": "s", "user": "u"})
+    assert seen[-2] is not None and seen[-1] is None                     # refused once, then asked without a schema

@@ -30,6 +30,7 @@ ROOT = Path(__file__).resolve().parent
 sys.path.insert(0, str(ROOT.parent))
 
 from v2.common.record import Record  # noqa: E402
+from v2.common.schemas import SCHEMAS  # noqa: E402
 from v2.common.server import ApiError, App  # noqa: E402
 
 STAGES = [
@@ -140,11 +141,12 @@ class Gateway:
             from othello.models.builtin import BuiltinProvider
             if self._engine is None:
                 self._engine = engine.configure(self.folder)
-            p = BuiltinProvider(self._engine, offline=False)
+            p = BuiltinProvider(self._engine, offline=False, send_schema=True)
         elif name == "ollama":
             p = OllamaProvider(conn["ollama"], offline=False)
         elif name == "openai_compat":
             p = OpenAICompatProvider(conn["openai_compat"], api_key=self.keys.get("openai_compat"), offline=False)
+            p.send_schema_to_local = True
         elif name == "anthropic":
             p = AnthropicProvider(api_key=self.keys.get("anthropic"), offline=False)
         else:
@@ -170,8 +172,15 @@ class Gateway:
                 r = p.vision(model=spec["model"], prompt=system + "\n\n" + user, images=images,
                              max_tokens=int(body.get("max_tokens") or 1500))
             else:
-                r = p.chat(model=spec["model"], system=system, user=user, temperature=body.get("temperature"),
-                           max_tokens=int(body.get("max_tokens") or 1500))
+                schema = SCHEMAS.get(task) if body.get("json") and spec["provider"] in ("builtin", "ollama", "openai_compat") else None
+                kw = dict(model=spec["model"], system=system, user=user, temperature=body.get("temperature"),
+                          max_tokens=int(body.get("max_tokens") or 1500))
+                try:
+                    r = p.chat(json_schema=schema, **kw)
+                except Exception:
+                    if schema is None:
+                        raise
+                    r = p.chat(json_schema=None, **kw)   # a server that does not take schemas: ask without one
         except Exception as e:  # the stage hears why in plain words
             raise ApiError(502, f"The model ({spec['provider']}/{spec['model']}) could not answer: {e}")
         return {"text": r.text, "model": f"{spec['provider']}/{spec['model']}", "served": getattr(r, "model", None),
@@ -203,7 +212,7 @@ class Host:
         self.extra_allow = extra_allow or {}
         self._stop = threading.Event()
         self.shell = App(ROOT / "shell", name="shell")
-        self.gw = App(ROOT / "shell", name="gateway")
+        self.gw = App(ROOT / "no-pages", name="gateway")   # the gateway serves no pages, only model calls
         self._routes()
 
     # -------------------------------------------------- the shell's and the gateway's API

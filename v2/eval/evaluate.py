@@ -45,6 +45,16 @@ def tasks(live: list[dict] | None = None) -> list[dict]:
                         "user": prompts.extract_user(a["outlet"], a["headline"], a["text"])})
         out.append({"id": f"compare:{ev['id']}", "kind": "compare", "system": prompts.COMPARE_SYSTEM,
                     "user": prompts.compare_user(ev["title"], ev["gold_claims"])})
+    posts = load_cases().get("posts")
+    if posts:
+        from v2.stage2.core import READ_SYSTEM
+        ev = next(x for x in load_cases()["events"] if x["id"] == posts["event"])
+        claims = [{"outlet": o, "text": c["text"]} for o, cs in ev["gold_claims"].items() for c in cs]
+        listing = "\n".join(f"{i + 1}. ({c['outlet']}) {c['text']}" for i, c in enumerate(claims))
+        for item in posts["items"]:   # the same words Stage 2 sends (v2/stage2/core.py Stage2.read)
+            user = (f"News event: {ev['title']}\nNews claims:\n{listing}\n\nPost by {item['author']} on {item['platform']} "
+                    f"(https://example.org/{item['id']}):\n{item['text']}\nNote from the person who saved it: (none)")
+            out.append({"id": f"read:{item['id']}", "kind": "read", "system": READ_SYSTEM, "user": user})
     for i, a in enumerate(live or [], 1):
         out.append({"id": f"extract:L{i}", "kind": "extract", "system": prompts.EXTRACT_SYSTEM,
                     "user": prompts.extract_user(a["outlet"], a["headline"], a["text"]), "live": True})
@@ -141,12 +151,36 @@ def score_compare(raw: str, event: dict) -> dict:
             "false_flags": false_flags, "agreed": round(agreed, 3), "only_one": round(one, 3)}
 
 
+def score_read(raw: str, item: dict) -> dict:
+    try:
+        d = parse_json_reply(raw)
+        assert isinstance(d, dict)
+    except Exception:
+        return {"valid": False, "stance": 0, "firsthand": 0 if item["firsthand"] is not None else None, "link": 0}
+    out = {"valid": True, "stance": int(str(d.get("stance", "")).lower() in item["stance"])}
+    out["firsthand"] = None if item["firsthand"] is None else int(bool(d.get("firsthand")) == item["firsthand"])
+    links = [l for l in d.get("links_to_news") or [] if isinstance(l, dict)]
+    if item["links"] is None:
+        out["link"] = int(not links)
+    else:
+        def num(l):
+            try:
+                return int(l.get("claim"))
+            except (TypeError, ValueError):
+                return None
+        good = any(num(l) in item["links"]["claims"] and l.get("relation") in item["links"]["relations"] for l in links)
+        wrong = any(num(l) in item["links"]["claims"] and l.get("relation") not in item["links"]["relations"] for l in links)
+        out["link"] = int(good and not wrong)
+    return out
+
+
 def score_file(path: Path, live: list[dict] | None = None) -> dict:
     res = json.loads(path.read_text())
     cases = load_cases()
     arts = {a["id"]: a for e in cases["events"] for a in e["articles"]}
     events = {e["id"]: e for e in cases["events"]}
-    ex, cm, lv = [], [], []
+    ex, cm, lv, rd = [], [], [], []
+    posts = {p["id"]: p for p in (cases.get("posts") or {}).get("items", [])}
     seconds = []
     for tid, out in res["outputs"].items():
         kind, key = tid.split(":")
@@ -159,6 +193,8 @@ def score_file(path: Path, live: list[dict] | None = None) -> dict:
             lv.append(score_extract(raw, None, live[int(key[1:]) - 1]["text"]))
         elif kind == "compare":
             cm.append(score_compare(raw, events[key]))
+        elif kind == "read" and key in posts:
+            rd.append(score_read(raw, posts[key]))
 
     def mean(xs, k):
         vals = [x[k] for x in xs if x.get(k) is not None]
@@ -173,18 +209,22 @@ def score_file(path: Path, live: list[dict] | None = None) -> dict:
         "agreed": mean(cm, "agreed"), "only_one": mean(cm, "only_one"),
         "seconds_per_task": round(sum(seconds) / len(seconds), 1) if seconds else None,
     }
+    if rd:
+        summary.update(read_valid=f"{sum(x['valid'] for x in rd)}/{len(rd)}", read_stance=mean(rd, "stance"),
+                       read_firsthand=mean(rd, "firsthand"), read_link=mean(rd, "link"))
     if lv:
         summary.update(live_valid=f"{sum(x['valid'] for x in lv)}/{len(lv)}", live_claims=sum(x["claims"] for x in lv),
                        live_bad_figures=sum(x["bad_figures"] for x in lv), live_bad_quotes=sum(x["bad_quotes"] for x in lv))
-    summary["detail"] = {"extract": ex, "compare": cm, "live": lv}
+    summary["detail"] = {"extract": ex, "compare": cm, "live": lv, "read": rd}
     return summary
 
 
 # ------------------------------------------------------------------ running a local model (llama.cpp's server)
 
 def run_local(url: str, name: str, out: Path, live: list[dict] | None, model: str = "local", max_tokens: int = 1800,
-              no_think: bool = False) -> None:
-    results = json.loads(out.read_text()) if out.exists() else {"model": name, "how": f"llama.cpp server at {url}", "outputs": {}}
+              no_think: bool = False, schema: bool = False) -> None:
+    results = json.loads(out.read_text()) if out.exists() else {
+        "model": name, "outputs": {}, "how": f"llama.cpp server at {url}" + (", JSON schema kept" if schema else "")}
     for t in tasks(live):
         if t["id"] in results["outputs"]:
             continue
@@ -192,6 +232,10 @@ def run_local(url: str, name: str, out: Path, live: list[dict] | None, model: st
         user = t["user"] + (" /no_think" if no_think else "")
         body = {"model": model, "messages": [{"role": "system", "content": system}, {"role": "user", "content": user}],
                 "temperature": 0.1, "max_tokens": max_tokens}
+        if schema:   # what the host's gateway asks of models on this computer (v2/common/schemas.py)
+            from v2.common.schemas import SCHEMAS
+            task = {"extract": "extract", "compare": "compare", "read": "social_read"}[t["kind"]]
+            body["response_format"] = {"type": "json_schema", "json_schema": {"name": "othello_result", "schema": SCHEMAS[task]}}
         req = urllib.request.Request(url.rstrip("/") + "/chat/completions", data=json.dumps(body).encode(),
                                      headers={"Content-Type": "application/json"})
         started = time.time()
@@ -218,6 +262,7 @@ def main(argv=None):
     b.add_argument("--out", required=True)
     b.add_argument("--live")
     b.add_argument("--no-think", action="store_true")
+    b.add_argument("--schema", action="store_true", help="keep answers to each task's JSON schema, as the app does")
     b.add_argument("--max-tokens", type=int, default=1800)
     c = sub.add_parser("score")
     c.add_argument("files", nargs="+")
@@ -230,13 +275,15 @@ def main(argv=None):
         for t in tasks(live):
             Path(args.out, t["id"].replace(":", "_") + ".json").write_text(json.dumps(t, ensure_ascii=False, indent=1))
     elif args.cmd == "local":
-        run_local(args.url, args.name, Path(args.out), live, max_tokens=args.max_tokens, no_think=args.no_think)
+        run_local(args.url, args.name, Path(args.out), live, max_tokens=args.max_tokens, no_think=args.no_think,
+                  schema=args.schema)
     else:
         rows = [score_file(Path(f), live) for f in args.files]
         keys = ["model", "extract_valid", "extract_recall", "bad_figures", "bad_quotes", "compare_valid", "conflict_found",
                 "outliers_right", "false_flags", "agreed", "only_one", "seconds_per_task"]
         if live:
             keys += ["live_valid", "live_claims", "live_bad_figures", "live_bad_quotes"]
+        keys += ["read_valid", "read_stance", "read_firsthand", "read_link"]
         print(" | ".join(keys))
         for r in rows:
             print(" | ".join(str(r.get(k)) for k in keys))

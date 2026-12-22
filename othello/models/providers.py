@@ -188,6 +188,8 @@ class OllamaProvider(HttpProvider):
 class OpenAICompatProvider(HttpProvider):
     """OpenAI itself, or a local server that speaks the same protocol (llama.cpp, LM Studio, vLLM)."""
 
+    send_schema_to_local = False   # set by Othello v2 for servers known to keep to a schema (llama.cpp)
+
     def __init__(self, base_url: str, *, api_key: str | None, offline: bool, name: str = "openai_compat",
                  client: httpx.Client | None = None):
         self.base_url = (base_url or "").rstrip("/")
@@ -220,6 +222,9 @@ class OpenAICompatProvider(HttpProvider):
                 body["temperature"] = temperature
             if max_tokens:
                 body["max_tokens"] = max_tokens
+            if json_schema and self.send_schema_to_local:   # opt-in (v2): llama.cpp keeps the answer to the shape
+                body["response_format"] = {"type": "json_schema",
+                                           "json_schema": {"name": "othello_result", "schema": json_schema}}
         data = self._request("POST", f"{self.base_url}/chat/completions", json_body=body, headers=self._headers())
         choice = (data.get("choices") or [{}])[0]
         message = choice.get("message") or {}

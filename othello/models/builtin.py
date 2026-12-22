@@ -12,9 +12,10 @@ class BuiltinProvider(Provider):
     label = "the built-in engine"
     is_local = True
 
-    def __init__(self, manager, *, offline: bool):
+    def __init__(self, manager, *, offline: bool, send_schema: bool = False):
         self.manager = manager
         self.offline = offline
+        self.send_schema = send_schema   # Othello v2 asks llama.cpp to keep answers to each task's JSON shape
         self._connectors: dict[str, OpenAICompatProvider] = {}
 
     def _connector(self, model: str, role: str) -> OpenAICompatProvider:
@@ -33,6 +34,7 @@ class BuiltinProvider(Provider):
             connector = OpenAICompatProvider(server.base_url, api_key=self.manager.api_key, offline=self.offline,
                                              name="builtin")
             connector.label = "the built-in engine"
+            connector.send_schema_to_local = self.send_schema
             self._connectors[model] = connector
         return connector
 
