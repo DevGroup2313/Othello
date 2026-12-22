@@ -65,12 +65,31 @@ async function drawSettings() {
     try { await api("/api/settings", { models, connections: { ollama: ollama.value, openai_compat: compat.value }, keys });
       say(msg, "Saved."); akey.value = okey.value = ""; } catch (e) { say(msg, e.message, true); }
   } }, "Save");
+  const engineBox = h("div", { class: "panel" }, h("h3", {}, "Built-in AI (on this computer)"), h("div", { class: "soft small" }, "Loading…"));
+  drawEngine(engineBox);
   fill(el, h("h1", {}, "Settings"),
     h("p", { class: "soft" }, "Each task can use a different model. Stages never see API keys: they ask Othello for a task and Othello uses the model chosen here. The model tests (see the README) say which is the smallest that does each task well."),
     h("div", { class: "panel" }, h("table", {}, h("tr", {}, h("th", {}, "Task"), h("th", {}, "Model from"), h("th", {}, "Model")), rows)),
     h("div", { class: "panel" }, h("h3", {}, "Connections"), h("label", {}, "Ollama address"), ollama,
       h("label", {}, "OpenAI-compatible address"), compat, h("h3", {}, "Keys (kept encrypted on this computer)"), akey, okey),
-    save, msg);
+    save, msg, engineBox);
+}
+
+async function drawEngine(box) {
+  let st;
+  try { st = await api("/api/engine"); } catch (e) { return fill(box, h("h3", {}, "Built-in AI"), h("div", { class: "status bad" }, e.message)); }
+  const d = st.download || {};
+  const gb = n => (n / 1024 ** 3).toFixed(1) + " GB";
+  fill(box, h("h3", {}, "Built-in AI (on this computer)"),
+    h("div", { class: "small soft" }, st.engine.found ? "The engine (llama.cpp) is ready." : "The engine (llama.cpp's llama-server) was not found. The downloadable Othello app includes it; when running from source, install llama.cpp (for example with Homebrew) or choose Ollama or an API above."),
+    d.running ? h("div", { class: "status" }, `Downloading ${d.current || ""}: ${gb(d.done || 0)} of ${gb(d.total || 0)}`,
+      h("button", { onclick: async () => { await api("/api/engine/cancel", {}); drawEngine(box); } }, "Stop")) : null,
+    d.error ? h("div", { class: "status bad" }, d.error) : null,
+    h("table", {}, st.models.filter(m => m.role === "chat").map(m => h("tr", {},
+      h("td", {}, h("strong", {}, m.name), h("div", { class: "small soft" }, m.about), h("div", { class: "small soft" }, `Model name for Settings: ${m.id} · ${gb(m.size)} · ${m.licence}`)),
+      h("td", { class: "fit" }, m.downloaded ? h("span", { class: "chip ok" }, "downloaded") :
+        h("button", { disabled: d.running || null, onclick: async () => { try { await api("/api/engine/download", { models: [m.id] }); } catch (e) { alert(e.message); } drawEngine(box); } }, "Download"))))));
+  if (d.running) setTimeout(() => drawEngine(box), 2000);
 }
 
 async function drawRecord() {

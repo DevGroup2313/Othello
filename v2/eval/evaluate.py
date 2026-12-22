@@ -30,7 +30,9 @@ from v2.stage1 import prompts  # noqa: E402
 
 CASES = Path(__file__).parent / "cases.json"
 WORDS = {"one": "1", "two": "2", "three": "3", "four": "4", "five": "5", "six": "6", "seven": "7", "eight": "8", "nine": "9",
-         "ten": "10", "eleven": "11", "twelve": "12", "twenty": "20", "hundred": "100"}
+         "ten": "10", "eleven": "11", "twelve": "12", "twenty": "20", "hundred": "100", "dozen": "12",
+         "first": "1", "second": "2", "third": "3", "fourth": "4", "fifth": "5", "sixth": "6", "seventh": "7",
+         "eighth": "8", "ninth": "9", "tenth": "10"}
 
 
 def load_cases() -> dict:
@@ -112,11 +114,13 @@ def score_extract(raw: str, article: dict | None, article_text: str) -> dict:
     return out
 
 
-def score_compare(raw: str, event: dict) -> dict:
+def score_compare(raw: str, event: dict, guard: bool = False) -> dict:
     lab = event["compare_labels"]
     try:
         d = parse_json_reply(raw)
         assert isinstance(d, dict)
+        if guard:   # the app's fixed rules, applied after the model (v2/stage1/prompts.py check_comparison)
+            d = prompts.check_comparison(d)
     except Exception:
         return {"valid": False, "conflict_found": 0.0, "outliers_right": 0.0, "false_flags": 0, "agreed": 0.0, "only_one": 0.0}
     outlets = set(event["gold_claims"])
@@ -179,7 +183,7 @@ def score_file(path: Path, live: list[dict] | None = None) -> dict:
     cases = load_cases()
     arts = {a["id"]: a for e in cases["events"] for a in e["articles"]}
     events = {e["id"]: e for e in cases["events"]}
-    ex, cm, lv, rd = [], [], [], []
+    ex, cm, lv, rd, cg = [], [], [], [], []
     posts = {p["id"]: p for p in (cases.get("posts") or {}).get("items", [])}
     seconds = []
     for tid, out in res["outputs"].items():
@@ -193,6 +197,7 @@ def score_file(path: Path, live: list[dict] | None = None) -> dict:
             lv.append(score_extract(raw, None, live[int(key[1:]) - 1]["text"]))
         elif kind == "compare":
             cm.append(score_compare(raw, events[key]))
+            cg.append(score_compare(raw, events[key], guard=True))
         elif kind == "read" and key in posts:
             rd.append(score_read(raw, posts[key]))
 
@@ -207,6 +212,7 @@ def score_file(path: Path, live: list[dict] | None = None) -> dict:
         "compare_valid": f"{sum(x['valid'] for x in cm)}/{len(cm)}", "conflict_found": mean(cm, "conflict_found"),
         "outliers_right": mean(cm, "outliers_right"), "false_flags": sum(x["false_flags"] for x in cm),
         "agreed": mean(cm, "agreed"), "only_one": mean(cm, "only_one"),
+        "false_flags_in_app": sum(x["false_flags"] for x in cg), "outliers_right_in_app": mean(cg, "outliers_right"),
         "seconds_per_task": round(sum(seconds) / len(seconds), 1) if seconds else None,
     }
     if rd:
@@ -280,7 +286,8 @@ def main(argv=None):
     else:
         rows = [score_file(Path(f), live) for f in args.files]
         keys = ["model", "extract_valid", "extract_recall", "bad_figures", "bad_quotes", "compare_valid", "conflict_found",
-                "outliers_right", "false_flags", "agreed", "only_one", "seconds_per_task"]
+                "outliers_right", "false_flags", "false_flags_in_app", "outliers_right_in_app", "agreed", "only_one",
+                "seconds_per_task"]
         if live:
             keys += ["live_valid", "live_claims", "live_bad_figures", "live_bad_quotes"]
         keys += ["read_valid", "read_stance", "read_firsthand", "read_link"]

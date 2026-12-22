@@ -64,6 +64,7 @@ class CatalogModel:
     context: int = 8192
     projector: str | None = None   # the file that lets a chat model see pictures (mmproj)
     whisper_size: str | None = None
+    reasoning_off: bool = False    # a model that "thinks" before answering unless told not to (Qwen3 1.7B)
 
     @property
     def size(self) -> int:
@@ -79,6 +80,8 @@ def _hf(repo: str, rev: str, name: str, size: int, sha256: str) -> ModelFile:
 _VL4 = ("Qwen/Qwen3-VL-4B-Instruct-GGUF", "1cd86afb9a95c410a6038ab3b40d8b578c892266")
 _VL8 = ("Qwen/Qwen3-VL-8B-Instruct-GGUF", "f982a07559d4a2f6c8744d840bf6fccab30eea96")
 _EMB = ("Qwen/Qwen3-Embedding-0.6B-GGUF", "370f27d7550e0def9b39c1f16d3fbaa13aa67728")
+_Q17 = ("Qwen/Qwen3-1.7B-GGUF", "90862c4b9d2787eaed51d12237eafdfe7c5f6077")
+_Q4I = ("unsloth/Qwen3-4B-Instruct-2507-GGUF", "a06e946bb6b655725eafa393f4a9745d460374c9")
 _WSP = ("Systran/faster-whisper-small", "536b0662742c02347bc0e980a01041f333bce120")
 
 CATALOG: dict[str, CatalogModel] = {m.id: m for m in (
@@ -91,6 +94,20 @@ CATALOG: dict[str, CatalogModel] = {m.id: m for m in (
                    "30ba2c7dd3127a4561b6cba9d13d0f711c91bdb38742e2f56d73c8cb596bd06d")),
         projector="mmproj-Qwen3VL-4B-Instruct-Q8_0.gguf",
         source=f"{HF}/Qwen/Qwen3-VL-4B-Instruct-GGUF", licence="Apache-2.0"),
+    CatalogModel(
+        id="qwen3-1.7b", name="Qwen3 1.7B", role="chat", reasoning_off=True,
+        about="Optional, text only. The smallest model that did Othello v2's Stage 1 tests well (listing claims, "
+              "comparing outlets) when its answers are kept to each task's shape. Fast on most computers.",
+        files=(_hf(*_Q17, "Qwen3-1.7B-Q8_0.gguf", 1834426016,
+                   "061b54daade076b5d3362dac252678d17da8c68f07560be70818cace6590cb1a"),),
+        source=f"{HF}/Qwen/Qwen3-1.7B-GGUF", licence="Apache-2.0"),
+    CatalogModel(
+        id="qwen3-4b-2507", name="Qwen3 4B Instruct 2507", role="chat",
+        about="Optional, text only. Did Othello v2's Stage 1 tests best among the open models tried, but about "
+              "three times slower than Qwen3 1.7B on the same computer.",
+        files=(_hf(*_Q4I, "Qwen3-4B-Instruct-2507-Q4_K_M.gguf", 2497281120,
+                   "3605803b982cb64aead44f6c1b2ae36e3acdb41d8e46c8a94c6533bc4c67e597"),),
+        source=f"{HF}/unsloth/Qwen3-4B-Instruct-2507-GGUF", licence="Apache-2.0"),
     CatalogModel(
         id="qwen3-vl-8b", name="Qwen3-VL 8B Instruct", role="chat", vision=True,
         about="Optional. Better translations and drafts, but slower, and it needs more memory (an estimate: "
@@ -417,6 +434,8 @@ class EngineManager:
             cmd += ["--embeddings", "--pooling", "last", "-ub", str(model.context)]
         elif model.projector:
             cmd += ["--mmproj", str(folder / model.projector)]
+        if model.reasoning_off:
+            cmd += ["--reasoning", "off"]
         return cmd
 
     def _start(self, model: CatalogModel, exe: Path) -> Server:

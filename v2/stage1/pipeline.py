@@ -250,7 +250,11 @@ class Stage1:
         rows = self.db.all("SELECT c.*, o.domain FROM claims c JOIN articles a ON a.id = c.article_id JOIN outlets o ON "
                            "o.id = a.outlet_id WHERE c.event_id = ? ORDER BY c.id", (event_id,))
         per = defaultdict(list)
+        held_back = 0
         for r in rows:
+            if r["grounded"] == 0:   # a figure or quote not found in the article is never used to flag an outlet
+                held_back += 1
+                continue
             per[r["domain"]].append(r)
         if len(per) < 2:
             result = {"agreed": [], "conflicts": [], "only_one": [], "note": "fewer than two outlets could be read"}
@@ -259,7 +263,7 @@ class Stage1:
             try:
                 reply = self.models.chat("compare", prompts.COMPARE_SYSTEM, prompts.compare_user(event["title"], per),
                                          max_tokens=2000)
-                result = parse_json_reply(reply["text"])
+                result = prompts.check_comparison(parse_json_reply(reply["text"]))
                 method = reply["model"]
             except (ServiceError, ValueError) as e:   # no model: the claims stay side by side for a person to compare
                 result = {"agreed": [], "conflicts": [], "only_one": [],
@@ -267,6 +271,10 @@ class Stage1:
                 method = "none"
             if not isinstance(result, dict):
                 result = {"agreed": [], "conflicts": [], "only_one": [], "note": "The model's answer was not in the expected form."}
+        if held_back:
+            result["held_back"] = held_back
+            result["note"] = ((result.get("note") or "") + f" {held_back} claim(s) marked 'check' were left out of this "
+                              "comparison, because a figure or quote in them was not found in the article.").strip()
         self.db.run("INSERT OR REPLACE INTO comparisons (event_id, result, method, created_at) VALUES (?, ?, ?, ?)",
                     (event_id, Store.dumps(result), method, now()))
         self.db.run("DELETE FROM flags WHERE event_id = ? AND status = 'open'", (event_id,))

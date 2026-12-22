@@ -411,3 +411,47 @@ def test_the_gateway_asks_local_models_to_keep_the_json_shape_and_falls_back(tmp
     assert seen[-1] is None                                              # Claude: asked plainly (it did not need it)
     g.chat({"task": "queries", "json": True, "system": "s", "user": "u"})
     assert seen[-2] is not None and seen[-1] is None                     # refused once, then asked without a schema
+
+
+def test_leaving_something_out_is_never_flagged_as_disagreeing():
+    r = prompts.check_comparison({"agreed": [], "only_one": [], "conflicts": [
+        {"topic": "Cost of repairs", "versions": [{"outlet": "a.example", "says": "4 million"}], "outliers": ["b.example", "c.example"]},
+        {"topic": "Homes", "versions": [{"outlet": "a.example", "says": "340"}, {"outlet": "b.example", "says": "340"},
+                                        {"outlet": "c.example", "says": "1,200"}], "outliers": ["c.example", "d.example"]},
+        {"topic": "Who ended talks", "versions": [{"outlet": "a.example", "says": "union"}, {"outlet": "b.example", "says": "operator"}],
+         "outliers": ["a.example"]}]})
+    assert [c["topic"] for c in r["conflicts"]] == ["Homes", "Who ended talks"]
+    assert r["conflicts"][0]["outliers"] == ["c.example"]          # d.example gave no version, so it is not flagged
+    assert r["conflicts"][1]["outliers"] == []                     # one against one: no outlier
+    assert r["only_one"] == [{"outlet": "a.example", "claim": "4 million"}]
+
+
+def test_inner_quotation_marks_may_differ_but_words_may_not():
+    text = 'Councillor Brian Teague said residents had been "left in the dark" about what was burning.'
+    assert prompts.grounded({"quote": "residents had been 'left in the dark' about what was burning"}, text)
+    assert not prompts.grounded({"quote": "residents were kept in the dark about the fire"}, text)
+
+
+def test_a_claim_whose_figure_was_not_in_the_article_never_flags_an_outlet(tmp_path):
+    from v2.stage1.pipeline import Stage1
+    from v2.stage1.store import Store
+    seen = {}
+
+    class Model:
+        def chat(self, task, system, user, **k):
+            seen["user"] = user
+            return {"model": "m", "text": json.dumps({"agreed": [], "only_one": [], "conflicts": [
+                {"topic": "homes", "versions": [{"outlet": "a.example", "says": "340"}, {"outlet": "b.example", "says": "9,999"}],
+                 "outliers": ["b.example"]}]})}
+
+    sb = Sandbox(tmp_path / "stage1", [], stage="stage1")
+    db = Store(sb.path("data", "s.sqlite3"))
+    s1 = Stage1(sb, db, Record(sb.path("data", "r.jsonl")), None, Model())
+    eid = db.run("INSERT INTO events (title, created_at) VALUES ('Storm', 'now')")
+    for dom, text, ok in (("a.example", "340 homes", 1), ("b.example", "9,999 homes", 0), ("c.example", "340 homes", 1)):
+        aid, _ = db.add_article(url=f"https://{dom}/1", headline="Storm", domain=dom, outlet_name=None,
+                                published_at=None, time_is="feed", language=None, source_id=None)
+        db.run("INSERT INTO claims (event_id, article_id, text, grounded, method, created_at) VALUES (?, ?, ?, ?, 'm', 'now')",
+               (eid, aid, text, ok))
+    r = s1.compare(eid)
+    assert "9,999" not in seen["user"] and r["held_back"] == 1 and "left out" in r["note"]

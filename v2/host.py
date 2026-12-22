@@ -46,7 +46,10 @@ TASKS = {
     "social_brief": "Stage 2: write the social listening brief",
 }
 DEFAULT_PROFILE = {
-    "models": {task: {"provider": "builtin", "model": "qwen3-vl-4b"} for task in TASKS},
+    # Stage 1 tasks: the smallest model that kept quality in v2/eval/RESULTS.md. Stage 2 can be given screenshots,
+    # so it uses the model that can see pictures.
+    "models": {task: {"provider": "builtin", "model": "qwen3-1.7b" if task in ("extract", "compare", "queries")
+                      else "qwen3-vl-4b"} for task in TASKS},
     "connections": {"ollama": "http://127.0.0.1:11434", "openai_compat": ""},
 }
 
@@ -137,11 +140,8 @@ class Gateway:
         from othello.models.providers import AnthropicProvider, OllamaProvider, OpenAICompatProvider
         conn = self.profile()["connections"]
         if name == "builtin":
-            from othello import engine
             from othello.models.builtin import BuiltinProvider
-            if self._engine is None:
-                self._engine = engine.configure(self.folder)
-            p = BuiltinProvider(self._engine, offline=False, send_schema=True)
+            p = BuiltinProvider(self.engine(), offline=False, send_schema=True)
         elif name == "ollama":
             p = OllamaProvider(conn["ollama"], offline=False)
         elif name == "openai_compat":
@@ -153,6 +153,13 @@ class Gateway:
             raise ApiError(400, "No model is chosen for this task. Choose one in Settings, or do this step by hand.")
         self._providers[name] = p
         return p
+
+    def engine(self):
+        """The built-in engine. Its models are kept with Othello v1's (~/OthelloData/models), so none is downloaded twice."""
+        if self._engine is None:
+            from othello import engine
+            self._engine = engine.configure(Path(os.environ.get("OTHELLO_ENGINE_DATA") or Path.home() / "OthelloData"))
+        return self._engine
 
     def chat(self, body: dict) -> dict:
         task = body.get("task")
@@ -240,6 +247,21 @@ class Host:
                     self.record.add("key_changed", "person", provider=provider, set=bool(key))
             self.record.add("profile_saved", "person", models=prof["models"])
             return {"profile": prof, "keys": self.keys.status()}
+
+        @s.route("GET", "/api/engine")
+        def engine_status(body, q):
+            return self.gateway.engine().status()
+
+        @s.route("POST", "/api/engine/download")
+        def engine_download(body, q):
+            ids = [str(m) for m in body.get("models") or []]
+            out = self.gateway.engine().start_download(ids or None, offline=False)
+            self.record.add("models_download_started", "person", models=ids)
+            return out
+
+        @s.route("POST", "/api/engine/cancel")
+        def engine_cancel(body, q):
+            self.gateway.engine().cancel_download()
 
         @s.route("GET", "/api/record")
         def record(body, q):

@@ -59,8 +59,30 @@ def grounded(claim: dict, text: str) -> bool:
     if figs and not figs & numbers(text):
         return False
     quote = norm(str(claim.get("quote") or "")).strip(" \"'“”.,;:…")   # end punctuation may differ from the article
-    if quote and len(quote) > 8:
-        flat = re.sub(r"\s+", " ", body)
-        if re.sub(r"\s+", " ", quote) not in flat:
+    if quote and len(quote) > 8:   # quotation marks inside the quote may differ; the words may not
+        flat = re.sub(r"\s+", " ", re.sub(r"[\"']", "", body))
+        if re.sub(r"\s+", " ", re.sub(r"[\"']", "", quote)) not in flat:
             return False
     return True
+
+
+def check_comparison(result: dict) -> dict:
+    """Rules that do not depend on the model. An outlet is flagged only on a point where it gave its own version, so
+    leaving something out is never counted as disagreeing. A "conflict" with fewer than two versions is not one."""
+    if not isinstance(result, dict):
+        return result
+    kept, singles = [], list(result.get("only_one") or [])
+    for c in result.get("conflicts") or []:
+        if not isinstance(c, dict):
+            continue
+        versions = [v for v in c.get("versions") or [] if isinstance(v, dict) and v.get("outlet")]
+        said = {str(v["outlet"]).lower().removeprefix("www.") for v in versions}
+        if len(said) < 2:
+            for v in versions:
+                singles.append({"outlet": v["outlet"], "claim": v.get("says") or c.get("topic")})
+            continue
+        outliers = [o for o in c.get("outliers") or [] if str(o).lower().removeprefix("www.") in said]
+        if len(outliers) * 2 >= len(said):   # an outlier differs from MOST outlets: never half or more of them
+            outliers = []
+        kept.append({**c, "versions": versions, "outliers": outliers})
+    return {**result, "conflicts": kept, "only_one": singles}

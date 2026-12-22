@@ -45,7 +45,10 @@ helper into an operating-system sandbox would be a later step.
    **article text is never stored or handed on**. Each claim is checked, and a figure or quote that is not in the
    article is marked "check".
 4. **Compare outlets.** A model sorts the claims into three groups: reported the same way by several outlets;
-   conflicting accounts, with every outlet's version side by side; and reported by one outlet only.
+   conflicting accounts, with every outlet's version side by side; and reported by one outlet only. Two fixed rules
+   then run, whatever the model: an outlet is flagged only on a point where it gave its own version, and only when
+   fewer than half of the outlets gave that version (so one account against one other is never an "outlier"); and a
+   claim marked "check" is left out, so it cannot get an outlet flagged.
 5. **Outlet profiles.** Each outlet's profile builds up as events are researched. It shows articles, events,
    "first to report", agreement, and the points where the outlet's account differed from most others. Each point is
    listed with the other versions, and a person can keep the flag or mark it "not a real difference". Following your
@@ -118,6 +121,11 @@ Nine tests run. One test covers the whole path: real helper programs, the real C
 sites and a stand-in model. It goes from collection to the Stage 2 brief and checks the keys, the hand-over files and
 that no article text is stored. Clavis's own tests are run with `python3 -I tests/t_service.py` in Clavis-Mac.
 
-## Model tests
+## Model tests and default models
 
-See `v2/eval/RESULTS.md`.
+Stage 1 was tested with Claude Haiku, Claude Sonnet and Claude Opus (low effort), and with open models from Hugging
+Face, from Qwen3 0.6B up to 4B. The smallest model that kept quality was **Qwen3 1.7B**, when its answers are kept
+to each task's JSON shape (Othello now asks local models for this). It is the default for the Stage 1 tasks. Stage 2
+uses Qwen3-VL 4B by default, because saved posts can include screenshots. Both are in Settings, under "Built-in AI",
+with a Download button. Every task can be given another model in Settings. The method, the scores and the limits of
+the test are in `v2/eval/RESULTS.md`.
