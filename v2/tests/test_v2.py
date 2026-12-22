@@ -1,5 +1,5 @@
 """Othello v2: the sandbox rules, Stage 1 and Stage 2, and the whole path through real helper programs, a real
-Clavis research service (from the Clavis-Mac checkout, if present) and stand-in news sites and models."""
+Clavis research service (Othello's own copy, vendor/clavis-othello) and stand-in news sites and models."""
 
 from __future__ import annotations
 
@@ -209,7 +209,7 @@ class FakeProvider:
 
 
 def load_clavis_service():
-    for d in (os.environ.get("CLAVIS_DIR"), "/home/user/clavis-mac", str(ROOT.parent / "clavis-mac")):
+    for d in (os.environ.get("CLAVIS_DIR"), str(ROOT / "vendor" / "clavis-othello")):
         if d and (Path(d) / "platforms" / "desktop" / "service.py").exists():
             spec = importlib.util.spec_from_file_location("clavis_service_for_test", Path(d) / "platforms" / "desktop" / "service.py")
             mod = importlib.util.module_from_spec(spec)
@@ -247,7 +247,7 @@ def wait_job(info, token, limit=60):
 def test_the_whole_path_through_sandboxed_helpers_and_clavis(tmp_path, monkeypatch):
     service = load_clavis_service()
     if service is None:
-        pytest.skip("the Clavis-Mac checkout (with its research service) is not here")
+        pytest.skip("Clavis's files are not here (git submodule update --init)")
     monkeypatch.setenv("no_proxy", os.environ.get("no_proxy", "") + ",127.0.0.1,127.0.0.2,127.0.0.3,localhost")
     monkeypatch.setenv("NO_PROXY", os.environ.get("no_proxy", ""))
     sites = [news_site(o) for o in OUTLETS]
@@ -255,6 +255,8 @@ def test_the_whole_path_through_sandboxed_helpers_and_clavis(tmp_path, monkeypat
     service.SAME_SITE_GAP = 0
     service.search = lambda q, sources=None, n=10: {"query": q, "results": [], "problems": {}}
     service.SOURCES = {}
+    news_asked = []
+    service.news = lambda *a: news_asked.append(a) or {"query": a[0], "results": [], "problems": {"gdelt": "HTTP 429 (busy)"}}
     (tmp_path / "clavis").mkdir()
     opened = []
     info = service.start(str(tmp_path / "clavis"), agent="Clavis/test", browse=lambda url, cap: opened.append((url, cap)) or True, port=0)
@@ -291,6 +293,10 @@ def test_the_whole_path_through_sandboxed_helpers_and_clavis(tmp_path, monkeypat
         call(s1, "/api/research", {"event_id": events[0]["id"]}, token=t1)
         last = wait_job(s1, t1)
         assert last["status"] == "done" and last["result"]["read"] == 3, last
+        # the news search was asked with the event's days, leaving out the outlets already in it; its problems are shown
+        q, asked_sites, start, end, _language, _n, exclude = news_asked[0]   # as Clavis's /v1/news passes them
+        assert start <= end and set(exclude) == {"127.0.0.1", "127.0.0.2", "127.0.0.3"} and not asked_sites
+        assert last["result"]["search_notes"] == ["gdelt: HTTP 429 (busy)"] and last["result"]["window"]["from"] == start
         ev = call(s1, "/api/events", token=t1)[1]["events"][0]
         assert all(a["read_status"] == "done" for a in ev["articles"])
         assert {c["number"] for c in ev["claims"] if c["number"]} == {"300", "3,000"}
@@ -485,3 +491,84 @@ def test_a_cut_off_comparison_is_reported_not_shown_as_empty(tmp_path):
                (eid, aid))
     r = s1.compare(eid)
     assert "cut off" in r["note"] and "compare by hand" in r["note"]
+
+
+def test_research_adds_other_outlets_found_by_the_news_search(tmp_path):
+    """Stage 1 asks Clavis's news search with the event's days; new outlets' reports join the event, one per outlet."""
+    from v2.stage1.pipeline import Stage1
+    from v2.stage1.store import Store
+    from v2.common.clients import ServiceError
+
+    class NoModel:
+        def chat(self, *a, **k):
+            raise ServiceError("No model is set for this task: this step is done by hand.")
+
+    asked = []
+    class FakeClavis:
+        def read(self, url):
+            return {"url": url, "title": "T", "site": url.split("/")[2], "text": "Three people were killed in the strike. " * 30,
+                    "links": []}
+        def news(self, q, start, end, sites, exclude, language, n):
+            asked.append((q, start, end, sites, exclude))
+            return {"results": [
+                {"source": "gdelt", "title": "Strike kills three", "url": "https://wire.example/1", "site": "wire.example",
+                 "date": "2026-12-21T10:00:00Z", "date_is": "first seen by GDELT"},
+                {"source": "gdelt", "title": "Strike kills three (2)", "url": "https://wire.example/2", "site": "wire.example"},
+                {"source": "wikipedia current events", "title": "A strike kills three", "url": "https://paper.example/x",
+                 "site": "paper.example", "outlet": "The Paper", "date": "2026-12-21", "date_is": "the day Wikipedia's Current events lists it"},
+                {"source": "gdelt", "title": "Strike kills three", "url": "https://a.example/1", "site": "a.example"},
+            ], "problems": {"sitemap c.example": "no news sitemap is listed in its robots.txt"}}
+
+    sb = Sandbox(tmp_path / "stage1", [], stage="stage1")
+    db = Store(sb.path("data", "s.sqlite3"))
+    s1 = Stage1(sb, db, Record(sb.path("data", "r.jsonl")), FakeClavis(), NoModel())
+    ids = []
+    for url, when in (("https://a.example/1", "2026-12-20T08:00:00Z"), ("https://b.example/1", "2026-12-21T09:00:00Z")):
+        aid, _ = db.add_article(url=url, headline="Strike kills three", domain=url.split("/")[2], outlet_name=None,
+                                published_at=when, time_is="feed", language=None, source_id=None)
+        ids.append(aid)
+    other, _ = db.add_article(url="https://c.example/9", headline="Cup final", domain="c.example", outlet_name=None,
+                              published_at="2026-12-21T09:00:00Z", time_is="feed", language=None, source_id=None)
+    eid = db.run("INSERT INTO events (title, created_at) VALUES ('Strike kills three', '2026-12-21T12:00:00Z')")
+    for aid in ids:
+        db.run("INSERT INTO event_articles (event_id, article_id) VALUES (?, ?)", (eid, aid))
+    out = s1.research(eid)
+    q, start, end, sites, exclude = asked[0]
+    assert (start, end) == ("2026-12-19", "2026-12-22") or (start == "2026-12-19" and end >= start)
+    assert sorted(exclude) == ["a.example", "b.example"] and sites == ["c.example"]    # followed outlets not in the event
+    added = [r["url"] for r in db.all("SELECT a.url FROM articles a JOIN event_articles ea ON ea.article_id = a.id "
+                                      "WHERE ea.event_id = ? AND ea.role = 'research'", (eid,))]
+    assert added == ["https://wire.example/1", "https://paper.example/x"]          # one per outlet; known outlets left out
+    assert out["extra_found"] == 2 and out["search_notes"] == ["sitemap c.example: no news sitemap is listed in its robots.txt"]
+    row = db.one("SELECT a.time_is, o.name FROM articles a JOIN outlets o ON o.id = a.outlet_id WHERE a.url = 'https://paper.example/x'")
+    assert row["time_is"] == "the day Wikipedia's Current events lists it" and row["name"] == "The Paper"
+
+
+def test_the_host_starts_clavis_itself_and_hands_its_address_to_the_stages(tmp_path):
+    """Clavis is built in: the host starts its service, writes service.json in Othello's own folder, and stops it."""
+    from v2.clavis import BuiltInClavis, clavis_dir
+    if clavis_dir() is None:
+        pytest.skip("Clavis's files are not here (git submodule update --init)")
+    c = BuiltInClavis(tmp_path / "clavis")
+    info = c.start()
+    try:
+        assert info and Path(info["file"]).parent == tmp_path / "clavis" and (Path(info["file"]).stat().st_mode & 0o777) == 0o600
+        req = urllib.request.Request(info["url"] + "/v1/status", headers={"X-Clavis-Key": info["key"]})
+        with urllib.request.build_opener(urllib.request.ProxyHandler({})).open(req, timeout=10) as r:
+            st = json.loads(r.read())
+        assert "news" in st["abilities"] and st["browse"] is False        # no research window until Othello's window opens
+        assert c.browse("https://x.com/search?q=a", {"to": "http://127.0.0.1:1/c"}) is False
+        made = []
+        class Win:
+            def __init__(self): self.events = type("E", (), {"loaded": type("H", (), {"__iadd__": lambda s, f: s})()})()
+            def evaluate_js(self, code): pass
+            def destroy(self): pass
+        fake = type("W", (), {"create_window": staticmethod(lambda title, url, **kw: made.append((title, url, kw)) or Win())})
+        c.attach_window(fake)
+        with urllib.request.build_opener(urllib.request.ProxyHandler({})).open(req, timeout=10) as r:
+            assert json.loads(r.read())["browse"] is True
+        assert c.browse("https://x.com/search?q=a", {"to": "http://127.0.0.1:1/c", "key": "k", "app": "Othello"}) is True
+        assert made[0][0] == "Othello · research for Othello" and made[0][1] == "https://x.com/search?q=a"
+    finally:
+        c.stop()
+    assert not Path(info["file"]).exists()

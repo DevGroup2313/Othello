@@ -25,7 +25,8 @@ async function events() {
   const s = await poll();
   const data = await api("/api/events");
   const head = h("div", { class: "panel" },
-    h("div", {}, h("strong", {}, "Clavis: "), s.clavis.ok ? h("span", { class: "chip ok" }, s.clavis.browse ? "open, research window ready" : "open")
+    h("div", {}, h("strong", {}, "Clavis: "), s.clavis.ok ? h("span", { class: s.clavis.browse ? "chip ok" : "chip" }, s.clavis.browse ? "built in, research window ready"
+      : "built in; the research window opens only in Othello's own window (not when Othello runs in a web browser)")
       : h("span", { class: "chip bad" }, s.clavis.error)),
     h("div", { class: "small soft" }, s.inbox.missing ? "No events from Stage 1 yet. In Stage 1, press “Send events to Stage 2”." : `${s.inbox.events} events from Stage 1, sent ${when(s.inbox.made_at)}.`),
     h("div", { class: "row" }, h("button", { onclick: async () => { const r = await api("/api/handover", {}); say(jobEl, `Hand-over written for ${r.events} events.`); } }, "Write Stage 2's hand-over")));

@@ -1,0 +1,4 @@
+[submodule "vendor/clavis-othello"]
+	path = vendor/clavis-othello
+	url = https://github.com/DevGroup2313/Clavis-Othello.git
+	branch = claude/clavis-othello

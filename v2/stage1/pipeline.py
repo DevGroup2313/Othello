@@ -190,6 +190,24 @@ class Stage1:
             self.db.run("UPDATE articles SET published_at = ?, time_is = 'page' WHERE id = ?", (page["published"], article["id"]))
         return {"id": rid, "status": "done", "claims": n}
 
+    @staticmethod
+    def event_window(event, arts) -> tuple[str, str]:
+        """The days to search: from a day before the event's first report to two days after its last (never past
+        today). Without dates, the two days before the event was found, to today."""
+        def when(v):
+            try:
+                d = datetime.fromisoformat(str(v).replace("Z", "+00:00"))
+                return d if d.tzinfo else d.replace(tzinfo=timezone.utc)
+            except (TypeError, ValueError):
+                return None
+        today = datetime.now(timezone.utc)
+        dates = [d for d in (when(a["published_at"]) for a in arts) if d]
+        if dates:
+            start, end = min(dates) - timedelta(days=1), min(max(dates) + timedelta(days=2), today)
+        else:
+            start, end = (when(event["created_at"]) or today) - timedelta(days=2), today
+        return start.strftime("%Y-%m-%d"), max(end, start).strftime("%Y-%m-%d")
+
     def research(self, event_id: int, extra: int = EXTRA_SOURCES) -> dict:
         event = self.db.one("SELECT * FROM events WHERE id = ?", (event_id,))
         if not event:
@@ -203,7 +221,10 @@ class Stage1:
             out["read" if r["status"] == "done" else r["status"]] += 1
             if r.get("error"):
                 out["errors"].append(f"{domain_of(a['url'])}: {r['error']}")
-        # more independent sources, found through Clavis's search (no AI in Clavis; the queries are the event's own words)
+        # other outlets' reports of the same event, found through Clavis's news search (no AI in Clavis; the queries are
+        # the event's own words): GDELT inside the event's time window, Wikipedia's Current events pages for those days,
+        # and the news sitemaps of the outlets Othello follows that are not in the event yet
+        out["search_notes"] = []
         try:
             queries = [event["title"]]
             try:
@@ -213,19 +234,34 @@ class Stage1:
             except Exception:
                 pass
             known = {a["url"] for a in arts}
-            outlets = {domain_of(a["url"]) for a in arts}
+            in_event = sorted({domain_of(a["url"]) for a in arts})
+            start, end = self.event_window(event, arts)
+            followed = [r["domain"] for r in self.db.all(
+                "SELECT DISTINCT o.domain FROM outlets o JOIN articles a ON a.outlet_id = o.id WHERE a.origin = 'feed'")]
+            sites = [d for d in followed if d not in in_event][:12]
+            outlets = set(in_event)
             found = []
-            for query in queries:
-                res = self.clavis.search(query, ["gdelt", "wikipedia", "hn"], 10)
+            for i, query in enumerate(queries):
+                try:
+                    res = self.clavis.news(query, start, end, sites if i == 0 else None, in_event, None, 10)
+                except ServiceError as e:
+                    if "not found" not in str(e):
+                        raise
+                    # an older Clavis without the news search: its general search, as before
+                    res = self.clavis.search(query, ["gdelt", "hn"], 10)
+                for name, problem in (res.get("problems") or {}).items():
+                    note = f"{name}: {problem}"
+                    if note not in out["search_notes"]:
+                        out["search_notes"].append(note)
                 for r in res.get("results", []):
                     d = domain_of(r.get("url") or "")
-                    if r.get("url") and r["url"] not in known and d not in outlets and r.get("source") != "wikipedia":
+                    if r.get("url") and r["url"] not in known and d and d not in outlets and r.get("source") != "wikipedia":
                         found.append(r)
                         known.add(r["url"])
-                        outlets.add(d)
+                        outlets.add(d)     # one report per outlet: more voices, not more of one voice
             for r in found[:extra]:
                 aid, _ = self.db.add_article(url=r["url"], headline=r.get("title") or r["url"], domain=domain_of(r["url"]),
-                                             outlet_name=r.get("site"), published_at=r.get("date"),
+                                             outlet_name=r.get("outlet") or r.get("site"), published_at=r.get("date"),
                                              time_is=r.get("date_is") or "search", language=r.get("language"),
                                              source_id=None, origin="research")
                 self.db.run("INSERT OR IGNORE INTO event_articles (event_id, article_id, role) VALUES (?, ?, 'research')",
@@ -235,6 +271,7 @@ class Stage1:
                 r2 = self.read_article(event_id, a)
                 out["extra_found"] += 1
                 out["read" if r2["status"] == "done" else r2["status"]] += 1
+            out["window"] = {"from": start, "to": end}
         except ServiceError as e:
             out["errors"].append(f"search: {e}")
         comparison = self.compare(event_id)

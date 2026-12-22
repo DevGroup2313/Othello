@@ -41,8 +41,8 @@ class Clavis:
             try:
                 self.info = json.loads(clavis_service_file().read_text())
             except (OSError, ValueError):
-                raise ServiceError("Clavis is not open. Open Clavis (with its research service) so Othello can browse "
-                                   "through it.")
+                raise ServiceError("Clavis is not running. Othello starts it itself; if this stays, its files may be "
+                                   "missing (git submodule update --init), or start Othello again.")
         return self.info
 
     def _call(self, path: str, body: dict | None = None, timeout: float = 60.0) -> dict:
@@ -71,6 +71,13 @@ class Clavis:
 
     def search(self, q: str, sources: list[str] | None = None, n: int = 10) -> dict:
         return self._call("/v1/search", {"q": q, "sources": sources, "max": n}, timeout=120)
+
+    def news(self, q: str, start: str | None = None, end: str | None = None, sites: list[str] | None = None,
+             exclude: list[str] | None = None, language: str | None = None, n: int = 20) -> dict:
+        """Other outlets' reports of one event (Clavis service 2): GDELT with a time window, Wikipedia's Current
+        events pages and the outlets' own news sitemaps. Only headlines, links and dates come back."""
+        return self._call("/v1/news", {"q": q, "from": start, "to": end, "sites": sites, "exclude": exclude,
+                                       "language": language, "max": n}, timeout=240)
 
     def read(self, url: str) -> dict:
         return self._call("/v1/read", {"url": url}, timeout=90)

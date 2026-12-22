@@ -40,8 +40,12 @@ helper into an operating-system sandbox would be a later step.
    similar and they appeared within 72 hours of each other. The grouping can be wrong, so each article has a
    "Remove from this event" button.
 3. **Research through Clavis.** Each article is read through Clavis's research service. Clavis honours robots.txt,
-   waits between requests to one site and keeps nothing. Clavis then searches for up to four more independent
-   sources. A model lists each article's claims. Only claims, quotes of at most about 25 words and links are kept:
+   waits between requests to one site and keeps nothing. Clavis then looks for up to four more outlets' reports of
+   the same event, inside the event's dates (from a day before its first report to two days after its last): GDELT's
+   news index, Wikipedia's daily Current events pages (each item there names the outlets that reported it), and the
+   news sitemaps of the outlets you follow that are not in the event yet. One report per outlet is read. Anything a
+   search could not do (for example "gdelt: HTTP 429") is shown after the run as a search note, so an empty result
+   always says why. A model lists each article's claims. Only claims, quotes of at most about 25 words and links are kept:
    **article text is never stored or handed on**. Each claim is checked, and a figure or quote that is not in the
    article is marked "check".
 4. **Compare outlets.** A model sorts the claims into three groups: reported the same way by several outlets;
@@ -84,16 +88,34 @@ what a person saved; communities are not averaged together; engagement is not tr
 The skill itself fetches posts through a paid scraping API. Othello does not use that API. Following your choice,
 posts come only from your own browsing.
 
-## Clavis as Othello's browser
+## Clavis, built into Othello
 
-Clavis (DevGroup2313/clavis-mac, branch `claude/othello-research-service`) gains a local research service. It uses no
-AI. It answers only on 127.0.0.1, only with the key that Clavis writes to `service.json` in its data folder:
+Othello starts Clavis itself: there is one download and no separate Clavis app to open. Clavis's code comes from
+DevGroup2313/Clavis-Othello (all of Clavis-Mac, with the additions Othello needs), included as a git submodule at
+`vendor/clavis-othello` and pinned to one commit. Clavis is "All rights reserved"; Othello loads its files and does
+not copy or change them. After cloning Othello, fetch it with:
+
+```bash
+git submodule update --init
+```
+
+The host starts Clavis's research service on 127.0.0.1 with a key made new at every start, written to
+`clavis/service.json` in Othello's data folder (readable by your user only) and handed to the stages. It uses no AI:
 
 | Ability | What it does |
 |---|---|
+| news | Other outlets' reports of one event, inside a date window: GDELT (one request every 5.5 seconds, as GDELT asks), Wikipedia's Current events pages for those days (seven at most, asked in series), and outlets' news sitemaps, only as their robots.txt lists them. Only headlines, links and dates come back. |
 | search | Asks GDELT, Wikipedia, Hacker News and Marginalia, the same open indexes as Clavis's page. |
 | read | Fetches one page if robots.txt allows. Returns its main text, headline, date, authors and cited links; keeps nothing. Refuses local addresses. |
 | browse | Opens a research window for a person, with the Save to Othello panel. |
+
+Clavis names itself with a contact address, as Wikimedia's API rules ask ("Clavis (https://github.com/DevGroup2313/Clavis-Othello; reads pages for a person)"),
+and waits out a "too many requests" answer once, for as long as the site asks, before giving up.
+
+The research window for X and TikTok opens inside Othello's own window system, so your sign-ins are kept in
+Othello's browser storage, beside the main window's. It is not available when Othello runs in a web browser
+(`--browser`); Stage 2 says so. If the submodule was not fetched, Othello falls back to a separate Clavis app, if one
+is open.
 
 What was taken from ScrapeGraphAI (MIT licence), after reading its code: the order of the steps (search, fetch, clean,
 split, extract with a model, merge). What was deliberately **not** taken: its `force_scraping` setting (on by default)
@@ -119,9 +141,12 @@ instead.
 python -m pytest v2/tests
 ```
 
-Nine tests run. One test covers the whole path: real helper programs, the real Clavis service, three stand-in news
-sites and a stand-in model. It goes from collection to the Stage 2 brief and checks the keys, the hand-over files and
-that no article text is stored. Clavis's own tests are run with `python3 -I tests/t_service.py` in Clavis-Mac.
+Seventeen tests run. One test covers the whole path: real helper programs, the real Clavis service, three stand-in
+news sites and a stand-in model. It goes from collection to the Stage 2 brief and checks the keys, the hand-over files
+and that no article text is stored. Others check that research adds other outlets found by the news search (one per
+outlet, inside the event's dates) and that the host starts Clavis itself and removes its key file when it stops.
+Clavis's own tests run inside `vendor/clavis-othello`: `python3 -I tests/t_news.py`, `t_service.py`, `t_research.py`
+and `t_web_get.py`.
 
 ## Model tests and default models
 

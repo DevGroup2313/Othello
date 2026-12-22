@@ -1,0 +1,117 @@
+"""Clavis, built into Othello: Othello starts Clavis's research service itself, so there is one download and no
+separate Clavis app to open.
+
+The code is Clavis's own, from DevGroup2313/Clavis-Othello (a git submodule at vendor/clavis-othello, pinned to one
+commit; Clavis is "All rights reserved", and its notice stays with its files). Othello does not copy or change it:
+it loads two files from that folder.
+
+- platforms/desktop/service.py: search, news search, reading a page (robots.txt honoured), on 127.0.0.1 with a key.
+- platforms/desktop/research.py: the research window, where a person browses X or TikTok themselves, signed in with
+  their own account, and presses "Save to Othello" on the posts they choose.
+
+The service's address and key go to service.json in Othello's data folder (readable by this user only); the stages
+read it there. The research window opens inside Othello's own window system (pywebview), so its sign-ins are kept in
+Othello's browser storage, beside the main window's.
+"""
+
+from __future__ import annotations
+
+import importlib.util
+import os
+import sys
+import threading
+from pathlib import Path
+from typing import Callable
+
+ROOT = Path(__file__).resolve().parent.parent
+
+
+def clavis_dir() -> Path | None:
+    """Where Clavis-Othello's files are: OTHELLO_CLAVIS_DIR, the packaged app's folder, or the submodule."""
+    places = [os.environ.get("OTHELLO_CLAVIS_DIR")]
+    if getattr(sys, "_MEIPASS", None):
+        places.append(str(Path(sys._MEIPASS) / "clavis-othello"))
+    places.append(str(ROOT / "vendor" / "clavis-othello"))
+    for p in places:
+        if p and (Path(p) / "platforms" / "desktop" / "service.py").is_file():
+            return Path(p)
+    return None
+
+
+def _load(name: str, path: Path):
+    spec = importlib.util.spec_from_file_location(name, path)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+class BuiltInClavis:
+    """Clavis's service, run inside Othello's host process."""
+
+    def __init__(self, folder: Path, log: Callable[[str], None] | None = None):
+        self.folder = Path(folder)
+        self.log = log or (lambda msg: None)
+        self.service = None
+        self.research = None
+        self.webview = None
+        self.window = None
+        self.info: dict | None = None
+        self._lock = threading.Lock()
+
+    @property
+    def available(self) -> bool:
+        return clavis_dir() is not None
+
+    def start(self) -> dict | None:
+        """Start the service. Returns its address, key and service.json path, or None if Clavis's files are missing
+        (for example, the submodule was not fetched: git submodule update --init)."""
+        where = clavis_dir()
+        if where is None:
+            self.log("Clavis's files were not found (vendor/clavis-othello); Othello will look for a Clavis app instead")
+            return None
+        self.folder.mkdir(parents=True, exist_ok=True)
+        try:
+            os.chmod(self.folder, 0o700)
+        except OSError:
+            pass
+        desktop = where / "platforms" / "desktop"
+        self.service = _load("othello_clavis_service", desktop / "service.py")
+        self.research = _load("othello_clavis_research", desktop / "research.py")
+        # browse is offered only once Othello's own window is open (attach_window); until then, /v1/browse says so
+        info = self.service.start(str(self.folder), agent="Clavis", browse=None, port=0)
+        if not info or "file" not in info:
+            self.log("Clavis's service did not start")
+            return None
+        self.info = info
+        self.log(f"Clavis (built in) is listening at {info['url']}")
+        return info
+
+    def attach_window(self, webview) -> None:
+        """Called with Othello's pywebview module before its window starts: research windows can now open."""
+        self.webview = webview
+        if self.service is not None:
+            self.service.STATE["browse"] = self.browse
+
+    def browse(self, url: str, capture: dict | None = None) -> bool:
+        if self.webview is None or self.research is None or not isinstance(capture, dict):
+            return False
+        with self._lock:
+            w, _bridge = self.research.open_research_window(
+                self.webview, url, capture, title="Othello", by="a person, in Othello's research window",
+                log=self.log, previous=self.window, background="#f7f4ed")
+            if w is None:
+                return False
+            self.window = w
+            return True
+
+    def stop(self) -> None:
+        if self.service is not None:
+            try:
+                self.service.stop()
+            except Exception:
+                pass
+        if self.info and self.info.get("file"):
+            try:
+                Path(self.info["file"]).unlink()
+            except OSError:
+                pass

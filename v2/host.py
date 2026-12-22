@@ -206,7 +206,7 @@ class Gateway:
 
 class Host:
     def __init__(self, data_dir: Path, *, factory: Callable | None = None, clavis_service: str | None = None,
-                 extra_allow: dict | None = None):
+                 extra_allow: dict | None = None, builtin_clavis: bool = True):
         self.data = Path(data_dir)
         self.host_dir = self.data / "host"
         self.host_dir.mkdir(parents=True, exist_ok=True)
@@ -215,7 +215,10 @@ class Host:
         self.record = Record(self.host_dir / "record.jsonl")
         self.procs: dict[str, subprocess.Popen] = {}
         self.stage_info: dict[str, dict] = {}
-        self.clavis_service = clavis_service
+        self.clavis_service = clavis_service     # an address given from outside (tests); otherwise Clavis is built in
+        self.clavis_file: str | None = None      # the built-in Clavis's service.json, handed to the stages
+        self.clavis = None
+        self.builtin_clavis = builtin_clavis and not clavis_service
         self.extra_allow = extra_allow or {}
         self._stop = threading.Event()
         self.shell = App(ROOT / "shell", name="shell")
@@ -263,6 +266,12 @@ class Host:
         def engine_cancel(body, q):
             self.gateway.engine().cancel_download()
 
+        @s.route("GET", "/api/clavis")
+        def clavis_status(body, q):
+            c = self.clavis
+            return {"built_in": bool(c and c.info), "url": (c.info or {}).get("url") if c else None,
+                    "window": bool(c and c.webview), "files_found": bool(c and c.available)}
+
         @s.route("GET", "/api/record")
         def record(body, q):
             return {"entries": self.record.entries(), "check": self.record.verify()}
@@ -294,6 +303,12 @@ class Host:
     def start(self, shell_port: int = 0) -> str:
         self.shell.serve(shell_port)
         self.gw.serve(0)
+        if self.builtin_clavis:
+            from v2.clavis import BuiltInClavis
+            self.clavis = BuiltInClavis(self.data / "clavis", log=lambda m: self.record.add("clavis", "system", note=m))
+            info = self.clavis.start()
+            if info:
+                self.clavis_service, self.clavis_file = info["url"], info["file"]
         for st in STAGES:
             self.start_stage(st)
         threading.Thread(target=self._copy_handovers, name="handovers", daemon=True).start()
@@ -312,7 +327,9 @@ class Host:
             allow.append(clavis)
         env = {k: v for k, v in os.environ.items() if not k.endswith(("_API_KEY", "_TOKEN", "_SECRET"))}
         env["PYTHONPATH"] = str(ROOT.parent)
-        if self.clavis_service and os.environ.get("OTHELLO_CLAVIS_SERVICE"):
+        if self.clavis_file:
+            env["OTHELLO_CLAVIS_SERVICE"] = self.clavis_file      # the built-in Clavis's address and key
+        elif self.clavis_service and os.environ.get("OTHELLO_CLAVIS_SERVICE"):
             env["OTHELLO_CLAVIS_SERVICE"] = os.environ["OTHELLO_CLAVIS_SERVICE"]
         env["OTHELLO_STAGE_TOKEN"], env["OTHELLO_GATEWAY_TOKEN"] = token, gw_token
         cmd = [sys.executable, "-m", st["module"], "--dir", str(folder), "--port", "0",
@@ -371,6 +388,8 @@ class Host:
             except subprocess.TimeoutExpired:
                 p.kill()
         self.gateway.close()
+        if self.clavis is not None:
+            self.clavis.stop()
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -394,6 +413,8 @@ def main(argv: list[str] | None = None) -> int:
                 time.sleep(3600)
         else:
             import webview
+            if host.clavis is not None:
+                host.clavis.attach_window(webview)    # research windows for X and TikTok open from here
             webview.create_window("Othello", url, width=1360, height=900, min_size=(900, 600))
             webview.start(private_mode=False, storage_path=str(host.host_dir / "webview"))
     except KeyboardInterrupt:

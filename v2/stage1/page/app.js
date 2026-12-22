@@ -36,6 +36,8 @@ function summary(r) {
   const parts = [];
   for (const k of ["new", "seen", "events", "read", "refused", "failed", "extra_found"]) if (k in r) parts.push(`${k.replace("_", " ")}: ${r[k]}`);
   if (r.errors && r.errors.length) parts.push("problems: " + r.errors.map(e => typeof e === "string" ? e : `${e.source}: ${e.error}`).join("; "));
+  if (r.window) parts.push(`searched ${r.window.from} to ${r.window.to}`);
+  if (r.search_notes && r.search_notes.length) parts.push("search notes: " + r.search_notes.join("; "));
   return parts.join(", ");
 }
 
@@ -45,9 +47,9 @@ async function sources() {
   const name = h("input", { placeholder: "Name (e.g. BBC World)" }), url = h("input", { class: "grow", placeholder: "Feed address, https://…" });
   const gq = h("input", { class: "grow", placeholder: "Words to search in GDELT (through Clavis)" });
   fill(view,
-    h("div", { class: "panel" }, h("strong", {}, "Clavis: "), s.clavis.ok ? h("span", { class: "chip ok" }, "open, research service ready")
+    h("div", { class: "panel" }, h("strong", {}, "Clavis: "), s.clavis.ok ? h("span", { class: "chip ok" }, "built in, research service ready")
       : h("span", { class: "chip bad" }, s.clavis.error || "not reachable"),
-      h("div", { class: "small soft" }, "Othello reads pages and searches only through Clavis. Clavis honours each site's robots.txt and waits between requests to a site.")),
+      h("div", { class: "small soft" }, "Othello reads pages and searches only through Clavis, which Othello starts itself. Clavis honours each site's robots.txt, waits between requests to a site, and finds other outlets' reports of an event through GDELT, Wikipedia's Current events pages and the outlets' own news sitemaps.")),
     h("div", { class: "row" }, h("button", { class: "primary", onclick: () => run("/api/collect", {}) }, "Collect headlines"),
       h("button", { onclick: () => run("/api/overlaps", {}) }, "Find events several outlets report"),
       h("button", { onclick: async () => { const r = await api("/api/handover", {}); say(jobEl, `Sent ${r.events} events to Stage 2.`); } }, "Send events to Stage 2")),
