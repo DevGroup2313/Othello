@@ -71,6 +71,8 @@ def collect(conn: sqlite3.Connection, *, profile: dict, user: dict | None, trigg
                 status = f"error: {result.error}"
             else:
                 status = f"ok: {stats['new']} new of {stats['fetched']}"
+                if result.notice:
+                    status += f" ({result.notice})"
             save_fetch_state(conn, source["id"], result.state, status)
             if result.error:
                 errors.append({"source": source["name"], "source_id": source["id"], "error": result.error})

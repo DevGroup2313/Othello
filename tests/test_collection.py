@@ -183,3 +183,43 @@ def test_import_csv_reports_row_errors(db, admin):
     assert result["errors"][0]["row"] == 2
     rows, errors = parse_rows(read_csv("platform,post_url,caption\nfoo,https://x.com/a/status/1,hi\n"), "social")
     assert rows == [] and "platform" in errors[0]["error"]
+
+
+# ------------------------------------------------------------------ feeds that are not feeds
+
+RSS_OK = ("<?xml version='1.0'?><rss version='2.0'><channel><title>Harbour Gazette</title>"
+          "<item><title>Storm floods harbour</title><link>https://gazette.example/1</link></item></channel></rss>")
+
+
+def page_with_long_line(feed_link: str | None) -> str:
+    head = ["<!DOCTYPE html>", "<html lang='en'>", "<head>", "<meta charset='utf-8'/>", "<title>News</title>",
+            f"<link rel='alternate' type='application/rss+xml' href='{feed_link}'/>" if feed_link else "<meta name='x'/>",
+            "</head>", "<body>", "<div>"]
+    return "\n".join(head + ["<script>" + "var a=1;" * 8228 + "if(a<2&&b){}</script>", "</div></body></html>"])
+
+
+def test_a_web_page_instead_of_a_feed_is_explained_and_its_feed_followed():
+    import httpx
+    from othello.collectors.rss import fetch_rss
+
+    def handler(request):
+        if request.url.path == "/rss.xml":
+            return httpx.Response(200, text=RSS_OK, headers={"content-type": "application/rss+xml"})
+        link = "/rss.xml" if request.url.host == "gazette.example" else None
+        return httpx.Response(200, text=page_with_long_line(link), headers={"content-type": "text/html"})
+
+    with httpx.Client(transport=httpx.MockTransport(handler)) as client:
+        followed = fetch_rss({"url": "https://gazette.example/", "config": {}}, client)
+        assert followed.error is None and followed.records[0]["headline"] == "Storm floods harbour"
+        assert "https://gazette.example/rss.xml" in followed.notice
+        lost = fetch_rss({"url": "https://nofeed.example/", "config": {}}, client)
+    assert lost.records == [] and "sent a web page, not a news feed" in lost.error
+    assert "not well-formed" not in lost.error
+
+
+def test_broken_xml_is_cleaned_before_giving_up():
+    from othello.collectors.rss import clean_xml, looks_like_html, read_feed
+    assert clean_xml(b"<t>A \x0b & B &amp; C &#38;</t>") == b"<t>A  &amp; B &amp; C &#38;</t>"
+    assert looks_like_html(b"<!DOCTYPE html><html>", {}) and not looks_like_html(b"<?xml version='1.0'?><rss>", {"content-type": "text/html"})
+    hopeless, _ = read_feed(b"<?xml version='1.0'?><rss><<<", base_url="https://x.example/", source_language=None, headers={})
+    assert hopeless.error.startswith("The feed is not valid XML") and "Technical detail" in hopeless.error

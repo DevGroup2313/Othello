@@ -18,3 +18,4 @@ class FetchResult:
     not_modified: bool = False
     skipped: int = 0
     state: dict = field(default_factory=dict)
+    notice: str | None = None  # something worth telling the person, though the fetch worked
