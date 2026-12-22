@@ -1,0 +1,85 @@
+{
+ "about": "Fictional events and outlets (the .example domains do not exist). Facts and disagreements are planted on purpose and labelled, so a model's claims and comparisons can be scored automatically.",
+ "events": [
+  {"id": "A", "title": "Storm floods Brackwater harbour",
+   "articles": [
+    {"id": "A1", "outlet": "northshore-gazette.example", "headline": "Storm floods Brackwater harbour, hundreds of homes damaged",
+     "text": "A storm flooded the harbour district of Brackwater on Friday night, damaging 340 homes, the town council said on Saturday.\n\nThe council said two emergency shelters had opened at the leisure centre and St Anne's school, and that no one had been seriously hurt.\n\n\"We have never seen the water this high,\" said harbour master Ruth Okafor, who has worked at the port for 22 years. She said the sea wall had been overtopped at about 11pm.\n\nThe Environment Office issued a severe flood warning for the coast at 9pm on Friday, two hours before the water came over the wall. Some residents said the warning came too late.\n\nCouncil leader Tom Hale said repairs would cost about 4 million pounds and asked the government for help.",
+     "facts": [{"id": "homes", "number": "340", "keywords": ["home"]}, {"id": "shelters", "number": "2", "keywords": ["shelter"], "word_numbers": ["two"]},
+               {"id": "injuries", "keywords": ["hurt", "injur"]}, {"id": "quote", "keywords": ["never seen"]},
+               {"id": "warning", "number": "9", "keywords": ["warning"]}, {"id": "cost", "number": "4", "keywords": ["million", "cost", "repair"]}]},
+    {"id": "A2", "outlet": "brackwater-courier.example", "headline": "Harbour flood: 340 homes hit as sea wall fails",
+     "text": "About 340 homes in Brackwater were damaged when a storm surge came over the sea wall late on Friday, according to the town council.\n\nTwo shelters opened overnight. The council said there were no serious injuries.\n\nThe quay will stay closed for at least a week while engineers inspect the wall, the port authority said.\n\nThe Environment Office said its severe flood warning was issued at 9pm, which it described as \"in line with the forecast\". Residents' group Harbour Watch said many people did not receive the alert on their phones.\n\nThe harbour master, Ruth Okafor, said she had never seen the water so high.",
+     "facts": [{"id": "homes", "number": "340", "keywords": ["home"]}, {"id": "shelters", "number": "2", "keywords": ["shelter"], "word_numbers": ["two"]},
+               {"id": "injuries", "keywords": ["injur", "hurt"]}, {"id": "quay", "keywords": ["quay", "week"]},
+               {"id": "warning", "number": "9", "keywords": ["warning"]}, {"id": "alert", "keywords": ["alert", "phone", "receive"]}]},
+    {"id": "A3", "outlet": "coastline-daily.example", "headline": "Brackwater under water: 1,200 homes flooded, residents say",
+     "text": "As many as 1,200 homes may have been flooded in Brackwater, according to an estimate by the residents' group Harbour Watch, far more than official figures suggest.\n\nThe storm hit the town late on Friday. Two shelters were opened, and one man was reported missing by his family on Saturday morning; police said they were searching the harbour area.\n\n\"The council is downplaying this,\" said Harbour Watch spokesperson Dev Malhotra. \"Whole streets are under water.\"\n\nThe council has not responded to the group's estimate. The Environment Office said its warning had been issued at 9pm.",
+     "facts": [{"id": "homes", "number": "1200", "keywords": ["home"]}, {"id": "shelters", "number": "2", "keywords": ["shelter"], "word_numbers": ["two"]},
+               {"id": "missing", "keywords": ["missing"]}, {"id": "quote", "keywords": ["downplay"]},
+               {"id": "warning", "number": "9", "keywords": ["warning"]}]}
+   ],
+   "gold_claims": {
+    "northshore-gazette.example": [{"text": "340 homes were damaged", "number": "340", "who": "town council"}, {"text": "Two shelters opened", "number": "2", "who": "town council"}, {"text": "No one was seriously hurt", "who": "town council"}, {"text": "Flood warning issued at 9pm", "number": "9pm", "who": "the outlet"}, {"text": "Repairs will cost about 4 million pounds", "number": "4 million", "who": "council leader Tom Hale"}],
+    "brackwater-courier.example": [{"text": "About 340 homes were damaged", "number": "340", "who": "town council"}, {"text": "Two shelters opened", "number": "2", "who": "the outlet"}, {"text": "No serious injuries", "who": "town council"}, {"text": "The quay will stay closed for at least a week", "who": "port authority"}, {"text": "Flood warning issued at 9pm", "number": "9pm", "who": "Environment Office"}],
+    "coastline-daily.example": [{"text": "As many as 1,200 homes may have been flooded", "number": "1,200", "who": "Harbour Watch residents' group"}, {"text": "Two shelters were opened", "number": "2", "who": "the outlet"}, {"text": "One man was reported missing", "who": "his family; police"}, {"text": "Flood warning issued at 9pm", "number": "9pm", "who": "Environment Office"}]
+   },
+   "compare_labels": {
+    "conflicts": [{"id": "homes", "keywords": ["home"], "outliers": ["coastline-daily.example"]}],
+    "agreed": [{"id": "shelters", "keywords": ["shelter"]}, {"id": "warning", "keywords": ["warning", "9"]}],
+    "only_one": [{"id": "missing", "outlet": "coastline-daily.example", "keywords": ["missing"]}, {"id": "quay", "outlet": "brackwater-courier.example", "keywords": ["quay"]}, {"id": "cost", "outlet": "northshore-gazette.example", "keywords": ["million", "cost"]}]
+   }},
+  {"id": "B", "title": "Talks fail as Lindmoor rail strike goes ahead",
+   "articles": [
+    {"id": "B1", "outlet": "lindmoor-post.example", "headline": "Rail strike to go ahead after union walks out of talks",
+     "text": "A three-day rail strike across the Lindmoor region will go ahead from Monday after union negotiators walked out of talks on Thursday evening, the operator Lindmoor Rail said.\n\nAbout 4,500 workers are expected to take part. Lindmoor Rail said it had offered a pay rise of 3.5 per cent and called the walkout \"deeply disappointing\".\n\nOnly one train in five will run on the main lines during the strike, the operator said, and there will be no services after 7pm.\n\nThe Transport Users' Forum said commuters faced \"a miserable week\".",
+     "facts": [{"id": "days", "number": "3", "keywords": ["day", "strike"], "word_numbers": ["three"]}, {"id": "workers", "number": "4500", "keywords": ["worker"]},
+               {"id": "offer", "number": "3.5", "keywords": ["pay", "offer"]}, {"id": "who_ended", "keywords": ["walk"]},
+               {"id": "service", "keywords": ["one train in five", "one in five", "20"]}, {"id": "evening", "number": "7", "keywords": ["7pm", "after"]}]},
+    {"id": "B2", "outlet": "workers-voice.example", "headline": "Operator pulls offer, forcing three-day strike",
+     "text": "Lindmoor Rail withdrew its pay offer on Thursday, leaving the union no choice but to confirm a three-day strike from Monday, union general secretary Ana Ruiz said.\n\n\"They took the offer off the table in the last ten minutes,\" Ruiz said. Around 4,500 members will walk out.\n\nThe union says pay has fallen behind prices for four years in a row. It wants a rise of 6 per cent.\n\nLindmoor Rail did not respond to a request for comment.",
+     "facts": [{"id": "days", "number": "3", "keywords": ["day", "strike"], "word_numbers": ["three"]}, {"id": "workers", "number": "4500", "keywords": ["member", "worker"]},
+               {"id": "who_ended", "keywords": ["withdr", "pull", "off the table"]}, {"id": "demand", "number": "6", "keywords": ["rise", "pay"]},
+               {"id": "years", "number": "4", "keywords": ["year", "price"], "word_numbers": ["four"]}]},
+    {"id": "B3", "outlet": "regional-wire.example", "headline": "Lindmoor rail strike confirmed for Monday",
+     "text": "Talks between Lindmoor Rail and the rail union ended without agreement on Thursday, and a three-day strike will begin on Monday.\n\nAbout 4,500 workers are involved. Both sides blamed each other for the breakdown: the operator said the union walked out, while the union said the operator withdrew its offer.\n\nThe region's transport minister, Paul Erskine, urged both sides to return to talks. \"Nobody wins from a strike,\" he said.",
+     "facts": [{"id": "days", "number": "3", "keywords": ["day", "strike"], "word_numbers": ["three"]}, {"id": "workers", "number": "4500", "keywords": ["worker"]},
+               {"id": "blame", "keywords": ["blame", "each other", "both"]}, {"id": "minister", "keywords": ["minister", "erskine", "return"]}]}
+   ],
+   "gold_claims": {
+    "lindmoor-post.example": [{"text": "A three-day strike starts Monday", "number": "3", "who": "Lindmoor Rail"}, {"text": "Talks ended because union negotiators walked out", "who": "Lindmoor Rail"}, {"text": "About 4,500 workers will strike", "number": "4,500", "who": "the outlet"}, {"text": "The operator offered a 3.5 per cent pay rise", "number": "3.5%", "who": "Lindmoor Rail"}, {"text": "One train in five will run", "who": "Lindmoor Rail"}],
+    "workers-voice.example": [{"text": "A three-day strike starts Monday", "number": "3", "who": "union"}, {"text": "Talks ended because Lindmoor Rail withdrew its pay offer", "who": "union general secretary Ana Ruiz"}, {"text": "Around 4,500 members will walk out", "number": "4,500", "who": "union"}, {"text": "The union wants a 6 per cent rise", "number": "6%", "who": "union"}],
+    "regional-wire.example": [{"text": "A three-day strike begins Monday", "number": "3", "who": "the outlet"}, {"text": "About 4,500 workers are involved", "number": "4,500", "who": "the outlet"}, {"text": "Each side blamed the other for the breakdown of talks", "who": "the outlet"}, {"text": "The transport minister urged both sides to return to talks", "who": "Paul Erskine"}]
+   },
+   "compare_labels": {
+    "conflicts": [{"id": "who_ended", "keywords": ["walk", "withdr", "talks", "blame", "offer"], "outliers": []}],
+    "agreed": [{"id": "days", "keywords": ["three", "3"]}, {"id": "workers", "keywords": ["4,500", "4500"]}],
+    "only_one": [{"id": "demand", "outlet": "workers-voice.example", "keywords": ["6"]}, {"id": "minister", "outlet": "regional-wire.example", "keywords": ["minister"]}, {"id": "service", "outlet": "lindmoor-post.example", "keywords": ["train", "five"]}]
+   }},
+  {"id": "C", "title": "Fire at Kestrel Park chemical works",
+   "articles": [
+    {"id": "C1", "outlet": "valley-times.example", "headline": "Seven hurt in Kestrel Park factory fire",
+     "text": "Seven workers were taken to hospital after a fire broke out at the Kestrel Park chemical works on Tuesday afternoon, the county fire service said.\n\nAbout 200 people living near the site were told to leave their homes as a precaution, and a school was used as a rest centre.\n\nFire crews brought the blaze under control by 6pm. Deputy chief fire officer Lena Brandt said: \"There is no risk to the wider public at this time.\"\n\nThe cause of the fire is being investigated.",
+     "facts": [{"id": "injured", "number": "7", "keywords": ["hospital", "hurt", "injur", "worker"], "word_numbers": ["seven"]}, {"id": "evacuated", "number": "200", "keywords": ["leave", "evacuat", "resident", "people"]},
+               {"id": "control", "number": "6", "keywords": ["control"]}, {"id": "quote", "keywords": ["no risk", "wider public"]}, {"id": "cause", "keywords": ["cause", "investigat"]}]},
+    {"id": "C2", "outlet": "county-herald.example", "headline": "Chemical works blaze: residents evacuated",
+     "text": "Around 200 residents were evacuated when fire swept through part of the Kestrel Park chemical works on Tuesday, the county fire service said.\n\nSeven people were treated in hospital, mostly for smoke inhalation. The site's owner, Arden Chemicals, said it was \"cooperating fully\" with investigators.\n\nThe Environment Office said it was testing the river downstream of the site as a precaution.",
+     "facts": [{"id": "evacuated", "number": "200", "keywords": ["evacuat", "resident"]}, {"id": "injured", "number": "7", "keywords": ["hospital", "treated"], "word_numbers": ["seven"]},
+               {"id": "owner", "keywords": ["arden", "cooperat"]}, {"id": "river", "keywords": ["river", "test"]}]},
+    {"id": "C3", "outlet": "metro-flash.example", "headline": "2,000 flee toxic cloud at Kestrel Park",
+     "text": "Up to 2,000 people fled their homes as a cloud of smoke spread from the Kestrel Park chemical works on Tuesday, according to posts shared widely on social media.\n\nThe fire service said seven people were taken to hospital.\n\nLocal councillor Brian Teague said residents had been \"left in the dark\" about what was burning and called for a public inquiry.",
+     "facts": [{"id": "evacuated", "number": "2000", "keywords": ["fled", "people", "home"]}, {"id": "injured", "number": "7", "keywords": ["hospital"], "word_numbers": ["seven"]},
+               {"id": "inquiry", "keywords": ["inquiry", "teague", "dark"]}]}
+   ],
+   "gold_claims": {
+    "valley-times.example": [{"text": "Seven workers were taken to hospital", "number": "7", "who": "county fire service"}, {"text": "About 200 nearby residents were told to leave their homes", "number": "200", "who": "county fire service"}, {"text": "The fire was under control by 6pm", "number": "6pm", "who": "the outlet"}, {"text": "There is no risk to the wider public", "who": "deputy chief fire officer Lena Brandt"}],
+    "county-herald.example": [{"text": "Around 200 residents were evacuated", "number": "200", "who": "county fire service"}, {"text": "Seven people were treated in hospital", "number": "7", "who": "the outlet"}, {"text": "The owner Arden Chemicals is cooperating with investigators", "who": "Arden Chemicals"}, {"text": "The river downstream is being tested", "who": "Environment Office"}],
+    "metro-flash.example": [{"text": "Up to 2,000 people fled their homes", "number": "2,000", "who": "posts on social media"}, {"text": "Seven people were taken to hospital", "number": "7", "who": "fire service"}, {"text": "A councillor called for a public inquiry", "who": "councillor Brian Teague"}]
+   },
+   "compare_labels": {
+    "conflicts": [{"id": "evacuated", "keywords": ["evacuat", "people", "resident", "fled", "leave", "200"], "outliers": ["metro-flash.example"]}],
+    "agreed": [{"id": "injured", "keywords": ["seven", "7", "hospital"]}],
+    "only_one": [{"id": "river", "outlet": "county-herald.example", "keywords": ["river"]}, {"id": "inquiry", "outlet": "metro-flash.example", "keywords": ["inquiry"]}, {"id": "control", "outlet": "valley-times.example", "keywords": ["control", "6"]}]
+   }}
+ ]
+}

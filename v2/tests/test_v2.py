@@ -1,0 +1,387 @@
+"""Othello v2: the sandbox rules, Stage 1 and Stage 2, and the whole path through real helper programs, a real
+Clavis research service (from the Clavis-Mac checkout, if present) and stand-in news sites and models."""
+
+from __future__ import annotations
+
+import importlib.util
+import json
+import os
+import re
+import socket
+import sys
+import threading
+import time
+import urllib.error
+import urllib.request
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+
+import pytest
+
+ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT))
+
+from v2.common.clients import parse_json_reply  # noqa: E402
+from v2.common.record import Record  # noqa: E402
+from v2.common.sandbox import Sandbox, SandboxError  # noqa: E402
+from v2.stage1 import prompts  # noqa: E402
+from v2.stage2.core import Stage2, platform_and_handle  # noqa: E402
+
+
+# ------------------------------------------------------------------ small parts
+
+def test_sandbox_keeps_a_stage_in_its_folder_and_its_list(tmp_path):
+    sb = Sandbox(tmp_path / "stage1", ["127.0.0.1:9", "feeds.bbci.co.uk"], stage="stage1")
+    assert sb.path("data", "x.json").parent == (tmp_path / "stage1" / "data").resolve()
+    with pytest.raises(SandboxError):
+        sb.path("..", "stage2", "data", "stage2.sqlite3")
+    assert sb.allowed("https://feeds.bbci.co.uk/news/rss.xml")
+    assert not sb.allowed("https://x.com/search?q=a")
+    assert not sb.allowed("http://127.0.0.1:10/")           # the right computer, the wrong door
+    with pytest.raises(SandboxError):
+        sb.fetch("https://example.org/")
+    sb.write_json("outbox/handover.json", {"a": 1})
+    assert sb.read_json("outbox/handover.json") == {"a": 1}
+
+
+def test_record_notices_a_changed_line(tmp_path):
+    r = Record(tmp_path / "record.jsonl")
+    r.add("one", n=1)
+    r.add("two", n=2)
+    assert r.verify() == {"ok": True, "entries": 2}
+    lines = (tmp_path / "record.jsonl").read_text().splitlines()
+    lines[0] = lines[0].replace('"n": 1', '"n": 9')
+    (tmp_path / "record.jsonl").write_text("\n".join(lines) + "\n")
+    assert r.verify()["ok"] is False
+
+
+def test_model_replies_with_thinking_and_fences_are_read():
+    assert parse_json_reply('<think>hmm {"no": 1}</think>\n```json\n{"claims": [{"text": "a } b"}]}\n```') == {"claims": [{"text": "a } b"}]}
+    assert parse_json_reply('Sure! [1, 2]') == [1, 2]
+    with pytest.raises(ValueError):
+        parse_json_reply("no json here")
+
+
+def test_a_claim_is_grounded_only_if_its_figure_and_quote_are_in_the_article():
+    text = "About 1,200 homes lost power. \u201cWe were not warned,\u201d said one resident."
+    assert prompts.grounded({"number": "1200", "quote": "We were not warned"}, text)
+    assert not prompts.grounded({"number": "1500"}, text)
+    assert not prompts.grounded({"quote": "We had plenty of warning"}, text)
+
+
+def test_handles_come_from_the_post_address():
+    assert platform_and_handle("https://x.com/harbourwatch/status/123") == ("x", "@harbourwatch")
+    assert platform_and_handle("https://twitter.com/search?q=a") == ("x", None)
+    assert platform_and_handle("https://www.tiktok.com/@jo.films/video/456") == ("tiktok", "@jo.films")
+    assert platform_and_handle("https://news.example.org/a") == ("news.example.org", None)
+
+
+class StubModels:
+    def __init__(self, replies):
+        self.replies, self.calls = replies, []
+
+    def chat(self, task, system, user, **kw):
+        self.calls.append((task, user))
+        return {"text": json.dumps(self.replies[task]), "model": "stub/model"}
+
+
+def test_the_brief_keeps_authors_and_links_and_drops_invented_post_numbers(tmp_path):
+    sb = Sandbox(tmp_path / "stage2", [], stage="stage2")
+    sb.write_json("inbox/stage1.json", {"events": [{"id": 1, "title": "Storm floods harbour", "claims": [
+        {"outlet": "a.example", "text": "300 homes were flooded"}, {"outlet": "b.example", "text": "The warning came late"}]}]})
+    models = StubModels({
+        "social_read": {"stance": "questions", "perspective": "says they were there", "sentiment": "negative", "firsthand": True,
+                        "claims": ["no warning"], "links_to_news": [{"claim": 2, "relation": "supports"}, {"claim": 9, "relation": "adds"}]},
+        "social_brief": {"main_takeaway": "Residents say the warning was late.", "themes": [{"theme": "Late warning",
+                         "what_people_say": "No alert", "posts": [1, 7]}], "perspectives": [{"viewpoint": "Residents", "summary": "Angry",
+                         "posts": [1]}], "disputes_news": [{"news_claim": 1, "what_people_say": "more homes", "posts": [1]}],
+                         "notable_posts": [{"post": 1, "why": "eyewitness"}, {"post": 5, "why": "invented"}]}})
+    s2 = Stage2(sb, Record(sb.path("data", "record.jsonl")), models)
+    s2.add_capture({"url": "https://x.com/harbourwatch/status/1", "selected": "No alert came until the water was in", "event_id": 1}, "a person")
+    assert s2.add_capture({"url": "https://x.com/harbourwatch/status/1", "selected": "No alert came until the water was in",
+                           "event_id": 1}, "a person") == {"duplicate": True}
+    b = s2.brief(1)
+    reading = s2.captures(1)[0]["reading"]
+    assert reading["links_to_news"] == [{"claim": 2, "relation": "supports", "news": "The warning came late", "outlet": "b.example"}]
+    assert b["themes"][0]["posts"] == [1]                       # post 7 does not exist
+    assert [n["post"] for n in b["notable_posts"]] == [1]
+    assert b["posts"][0]["author"] == "@harbourwatch" and b["posts"][0]["url"].startswith("https://x.com/")
+    assert b["disputes_news"][0]["news"] == "300 homes were flooded"
+    assert any("not to be republished" in c for c in b["caveats"])
+    s2.handover()
+    out = sb.read_json("outbox/handover.json")
+    assert out["events"][0]["posts"][0]["author"] == "@harbourwatch"
+
+
+# ------------------------------------------------------------------ the whole path
+
+ARTICLE = """<!doctype html><html lang="en"><head><title>{title}</title>
+<script type="application/ld+json">{{"@type":"NewsArticle","headline":"{title}","datePublished":"2026-12-20T0{h}:00:00Z",
+"author":{{"@type":"Person","name":"{author}"}}}}</script></head><body><nav><a href="/">Home</a></nav><main><article>
+<h1>{title}</h1><p>The storm flooded the harbour district on Friday, the city council said in a statement this morning.</p>
+<p>About {homes} homes were damaged by the water, according to {credit}, and two shelters were opened for families.</p>
+<p>The harbour master said the quay would stay closed for at least a week while engineers inspect the walls.</p>
+</article></main></body></html>"""
+
+FEED = """<?xml version="1.0"?><rss version="2.0"><channel><title>{name}</title><link>{base}</link>
+<item><title>{headline}</title><link>{base}/news/storm</link><pubDate>Sun, 20 Dec 2026 0{h}:00:00 GMT</pubDate></item>
+<item><title>{other}</title><link>{base}/news/other</link><pubDate>Sun, 20 Dec 2026 05:00:00 GMT</pubDate></item>
+</channel></rss>"""
+
+OUTLETS = [  # three stand-in outlets on three loopback addresses; the third gives a different figure
+    {"ip": "127.0.0.1", "name": "Gazette", "headline": "Storm floods harbour district, homes damaged", "homes": "300",
+     "other": "Local bakery wins national prize", "h": 6},
+    {"ip": "127.0.0.2", "name": "Courier", "headline": "Harbour district flooded as storm damages homes", "homes": "300",
+     "other": "Council approves new cycle lanes", "h": 7},
+    {"ip": "127.0.0.3", "name": "Herald", "headline": "Storm flooding damages homes in harbour district", "homes": "3,000",
+     "other": "Theatre reopens after long repairs", "h": 8},
+]
+
+
+def can_bind(ip):
+    try:
+        with socket.socket() as s:
+            s.bind((ip, 0))
+        return True
+    except OSError:
+        return False
+
+
+def news_site(outlet):
+    class H(BaseHTTPRequestHandler):
+        def log_message(self, *a):
+            pass
+
+        def do_GET(self):
+            base = f"http://{outlet['ip']}:{self.server.server_address[1]}"
+            if self.path == "/robots.txt":
+                body, ctype = "User-agent: *\nDisallow: /private/\n", "text/plain"
+            elif self.path == "/feed.xml":
+                body, ctype = FEED.format(base=base, **outlet), "application/rss+xml"
+            elif self.path == "/news/storm":
+                body, ctype = ARTICLE.format(title=outlet["headline"], author=outlet["name"] + " reporter", homes=outlet["homes"],
+                                             credit="the council" if outlet["homes"] == "300" else "residents", h=outlet["h"]), "text/html"
+            else:
+                body, ctype = "<html><body><p>Other story.</p></body></html>", "text/html"
+            raw = body.encode()
+            self.send_response(200)
+            self.send_header("Content-Type", ctype + "; charset=utf-8")
+            self.send_header("Content-Length", str(len(raw)))
+            self.end_headers()
+            self.wfile.write(raw)
+    srv = ThreadingHTTPServer((outlet["ip"], 0), H)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    return srv
+
+
+class FakeProvider:
+    """Stands in for a model: lists the homes figure as a claim, and finds the outlet whose figure differs."""
+
+    def chat(self, *, model, system, user, temperature=None, max_tokens=None, **kw):
+        if system.startswith("You list the factual claims"):
+            m = re.search(r"About ([\d,]+) homes", user)
+            claims = [{"type": "number", "text": f"{m.group(1)} homes were damaged", "number": m.group(1), "who": "the council"},
+                      {"type": "event", "text": "Two shelters opened", "number": None, "who": "the outlet",
+                       "quote": "two shelters were opened for families"}] if m else []
+            text = json.dumps({"summary": "A storm flooded the harbour.", "claims": claims, "wire_credit": None})
+        elif system.startswith("You compare"):
+            figures = dict(re.findall(r"## (\S+)\n- [^\n]*\[figure: ([\d,]+)\]", user))
+            values = list(figures.values())
+            common = max(set(values), key=values.count)
+            text = json.dumps({"agreed": [{"claim": "Two shelters opened", "outlets": list(figures)}],
+                               "conflicts": [{"topic": "Number of homes damaged",
+                                              "versions": [{"outlet": o, "says": f"{v} homes"} for o, v in figures.items()],
+                                              "outliers": [o for o, v in figures.items() if v != common]}],
+                               "only_one": []})
+        elif system.startswith("You plan web searches"):
+            text = json.dumps({"queries": ["harbour storm flood homes"]})
+        elif system.startswith("You read one social media post"):
+            text = json.dumps({"stance": "questions", "perspective": "says they were there", "sentiment": "negative",
+                               "firsthand": True, "claims": ["far more homes"], "links_to_news": [{"claim": 1, "relation": "contradicts"}],
+                               "new_information": None, "language": "en"})
+        else:
+            text = json.dumps({"main_takeaway": "Residents doubt the official figure.", "themes": [{"theme": "Damage",
+                               "what_people_say": "More homes", "posts": [1]}], "perspectives": [], "notable_posts": [{"post": 1, "why": "eyewitness"}]})
+        return type("R", (), {"text": text, "model": model, "input_tokens": 10, "output_tokens": 10})()
+
+    def close(self):
+        pass
+
+
+def load_clavis_service():
+    for d in (os.environ.get("CLAVIS_DIR"), "/home/user/clavis-mac", str(ROOT.parent / "clavis-mac")):
+        if d and (Path(d) / "platforms" / "desktop" / "service.py").exists():
+            spec = importlib.util.spec_from_file_location("clavis_service_for_test", Path(d) / "platforms" / "desktop" / "service.py")
+            mod = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(mod)
+            return mod
+    return None
+
+
+def call(info, path, body=None, token=None, origin=None, key_header="X-Token"):
+    headers = {"Content-Type": "application/json"}
+    if token:
+        headers[key_header] = token
+    if origin:
+        headers["Origin"] = origin
+    req = urllib.request.Request(info["url"].rstrip("/") + path, data=None if body is None else json.dumps(body).encode(),
+                                 headers=headers, method="GET" if body is None else "POST")
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+    try:
+        with opener.open(req, timeout=30) as r:
+            return r.status, json.loads(r.read() or b"{}")
+    except urllib.error.HTTPError as e:
+        return e.code, json.loads(e.read() or b"{}")
+
+
+def wait_job(info, token, limit=60):
+    for _ in range(limit * 4):
+        code, s = call(info, "/api/state", token=token)
+        if not s["jobs"]["current"]:
+            return s["jobs"]["last"]
+        time.sleep(0.25)
+    raise AssertionError("the job did not finish")
+
+
+@pytest.mark.skipif(not all(can_bind(o["ip"]) for o in OUTLETS), reason="needs three loopback addresses")
+def test_the_whole_path_through_sandboxed_helpers_and_clavis(tmp_path, monkeypatch):
+    service = load_clavis_service()
+    if service is None:
+        pytest.skip("the Clavis-Mac checkout (with its research service) is not here")
+    monkeypatch.setenv("no_proxy", os.environ.get("no_proxy", "") + ",127.0.0.1,127.0.0.2,127.0.0.3,localhost")
+    monkeypatch.setenv("NO_PROXY", os.environ.get("no_proxy", ""))
+    sites = [news_site(o) for o in OUTLETS]
+    service.check_address = lambda url: __import__("urllib.parse").parse.urlsplit(url)   # stand-in sites live on this computer
+    service.SAME_SITE_GAP = 0
+    service.search = lambda q, sources=None, n=10: {"query": q, "results": [], "problems": {}}
+    service.SOURCES = {}
+    (tmp_path / "clavis").mkdir()
+    opened = []
+    info = service.start(str(tmp_path / "clavis"), agent="Clavis/test", browse=lambda url, cap: opened.append((url, cap)) or True, port=0)
+
+    from v2.host import Host
+    host = Host(tmp_path / "othello", factory=lambda name: FakeProvider(), clavis_service=info["url"])
+    os.environ["OTHELLO_CLAVIS_SERVICE"] = info["file"]
+    try:
+        host.start()
+        s1 = {"url": host.stage_info["stage1"]["url"]}
+        t1 = host.stage_info["stage1"]["token"]
+        s2 = {"url": host.stage_info["stage2"]["url"]}
+        t2 = host.stage_info["stage2"]["token"]
+
+        # the pages carry their own key; the API refuses calls without it or from another site
+        page = urllib.request.build_opener(urllib.request.ProxyHandler({})).open(s1["url"]).read().decode()
+        assert t1 in page and "__TOKEN__" not in page
+        assert call(s1, "/api/state")[0] == 403
+        assert call(s1, "/api/state", token=t1, origin="http://evil.example")[0] == 403
+        assert call(s1, "/api/state", token=t2)[0] == 403              # one stage's key does not open another
+
+        code, state = call(s1, "/api/state", token=t1)
+        assert code == 200 and state["clavis"]["ok"], state
+        for o, srv in zip(OUTLETS, sites):
+            assert call(s1, "/api/sources", {"kind": "rss", "name": o["name"],
+                                             "url": f"http://{o['ip']}:{srv.server_address[1]}/feed.xml"}, token=t1)[0] == 200
+        call(s1, "/api/collect", {}, token=t1)
+        last = wait_job(s1, t1)
+        assert last["status"] == "done" and last["result"]["new"] == 6, last
+        call(s1, "/api/overlaps", {}, token=t1)
+        assert wait_job(s1, t1)["result"]["events"] == 1
+        events = call(s1, "/api/events", token=t1)[1]["events"]
+        assert len(events) == 1 and len(events[0]["articles"]) == 3     # the three storm stories, not the others
+        call(s1, "/api/research", {"event_id": events[0]["id"]}, token=t1)
+        last = wait_job(s1, t1)
+        assert last["status"] == "done" and last["result"]["read"] == 3, last
+        ev = call(s1, "/api/events", token=t1)[1]["events"][0]
+        assert all(a["read_status"] == "done" for a in ev["articles"])
+        assert {c["number"] for c in ev["claims"] if c["number"]} == {"300", "3,000"}
+        assert all(c["grounded"] == 1 for c in ev["claims"])
+        conflict = ev["comparison"]["conflicts"][0]
+        assert conflict["outliers"] == ["127.0.0.3"] and len(conflict["versions"]) == 3   # flagged, not removed
+        profiles = {p["domain"]: p for p in call(s1, "/api/outlets", token=t1)[1]["outlets"]}
+        assert profiles["127.0.0.3"]["outlier_points"] == 1 and profiles["127.0.0.1"]["outlier_points"] == 0
+        assert profiles["127.0.0.3"]["flags"][0]["outlet_says"] == "3,000 homes"
+        assert profiles["127.0.0.1"]["first_to_report"] == 1
+
+        # no article text is stored or handed on
+        db = (tmp_path / "othello" / "stage1" / "data" / "stage1.sqlite3").read_bytes()
+        assert b"engineers inspect the walls" not in db
+        call(s1, "/api/handover", {}, token=t1)
+        inbox = tmp_path / "othello" / "stage2" / "inbox" / "stage1.json"
+        for _ in range(40):
+            if inbox.exists():
+                break
+            time.sleep(0.25)
+        assert inbox.exists() and inbox.stat().st_mode & 0o777 == 0o444     # read-only for Stage 2
+        assert "engineers inspect" not in inbox.read_text()
+
+        # Stage 2: a research window is asked of Clavis; only Clavis's Save panel (with its key) or the person may add posts
+        code, st2 = call(s2, "/api/events", token=t2)
+        assert code == 200 and st2["events"][0]["title"] == ev["title"]
+        assert call(s2, "/api/browse", {"event_id": ev["id"], "site": "x", "words": "harbour storm"}, token=t2)[1]["opened"] is True
+        url, cap = opened[-1]
+        assert url == "https://x.com/search?q=harbour%20storm&f=live"        # X's own search, for the person to use
+        assert cap["to"].startswith("http://127.0.0.1:") and cap["to"].endswith("/api/capture") and cap["key"]
+        # what Clavis's Save panel sends when the person presses Save (the panel's own call, CaptureBridge.capture)
+        assert call(s2, "/api/capture", {"url": "https://x.com/harbourwatch/status/7", "selected": "Water up to the windows",
+                                         "note": "eyewitness", "label": cap["label"], "by": "a person, in Clavis"},
+                    token=cap["key"], key_header="X-App-Key")[0] == 200
+        assert call(s2, "/api/capture", {"url": "https://x.com/a/status/1"}, token="guess", key_header="X-App-Key")[0] == 403
+        assert call(s2, "/api/captures", {"event_id": ev["id"], "url": "https://x.com/quaywatch/status/99",
+                                          "selected": "Our whole street flooded, far more than 300 homes"}, token=t2)[0] == 200
+        call(s2, "/api/brief", {"event_id": ev["id"]}, token=t2)
+        last = wait_job(s2, t2)
+        assert last["status"] == "done", last
+        b = call(s2, "/api/events", token=t2)[1]["events"][0]["brief"]
+        assert [p["author"] for p in b["posts"]] == ["@harbourwatch", "@quaywatch"] and b["notable_posts"][0]["post"] == 1
+        assert b["posts"][0]["saved_by"] == "a person, in Clavis" and b["posts"][1]["saved_by"] == "a person, by hand"
+        reading = call(s2, "/api/events", token=t2)[1]["events"][0]["captures"][0]["reading"]
+        assert reading["links_to_news"][0]["relation"] == "contradicts"
+
+        # every model call went through the host, which records which stage asked
+        entries = host.record.entries()
+        assert {e["who"] for e in entries if e["action"] == "model_call"} == {"stage1", "stage2"}
+        assert host.record.verify()["ok"]
+    finally:
+        host.stop()
+        service.stop()
+        for s in sites:
+            s.shutdown()
+
+
+def test_a_stage_key_that_starts_with_a_dash_still_works(monkeypatch):
+    """secrets.token_urlsafe can begin with "-"; on a command line that once looked like an option (about 3 starts in 100)."""
+    from v2.common.helper import parse_args
+    monkeypatch.setenv("OTHELLO_STAGE_TOKEN", "-abc")
+    monkeypatch.setenv("OTHELLO_GATEWAY_TOKEN", "-def")
+    args = parse_args(["--dir", "x", "--gateway", "http://127.0.0.1:1"])
+    assert args.token == "-abc" and args.gateway_token == "-def"
+
+
+def test_stage1_still_reads_and_lists_when_no_model_is_chosen(tmp_path):
+    from v2.common.clients import ServiceError
+    from v2.stage1.pipeline import Stage1
+    from v2.stage1.store import Store
+
+    class NoModel:
+        def chat(self, *a, **k):
+            raise ServiceError("No model is set for this task: this step is done by hand.")
+
+    class FakeClavis:
+        def read(self, url):
+            return {"url": url, "title": "T", "site": "a.example", "text": "About 340 homes were damaged. " * 30, "links": []}
+
+    sb = Sandbox(tmp_path / "stage1", [], stage="stage1")
+    db = Store(sb.path("data", "s.sqlite3"))
+    s1 = Stage1(sb, db, Record(sb.path("data", "r.jsonl")), FakeClavis(), NoModel())
+    a1, _ = db.add_article(url="https://a.example/1", headline="Storm", domain="a.example", outlet_name=None,
+                           published_at=None, time_is="feed", language=None, source_id=None)
+    eid = db.run("INSERT INTO events (title, created_at) VALUES ('Storm', 'now')")
+    db.run("INSERT INTO event_articles (event_id, article_id) VALUES (?, ?)", (eid, a1))
+    r = s1.read_article(eid, db.one("SELECT * FROM articles WHERE id = ?", (a1,)))
+    assert r["status"] == "done" and r["claims"] == 0
+    assert "add them by hand" in db.one("SELECT note FROM reads")["note"]
+    db.run("INSERT INTO claims (event_id, article_id, text, method, created_at) VALUES (?, ?, '340 homes', 'person', 'now')", (eid, a1))
+    a2, _ = db.add_article(url="https://b.example/1", headline="Storm", domain="b.example", outlet_name=None,
+                           published_at=None, time_is="feed", language=None, source_id=None)
+    db.run("INSERT INTO claims (event_id, article_id, text, method, created_at) VALUES (?, ?, '300 homes', 'person', 'now')", (eid, a2))
+    assert "compare by hand" in s1.compare(eid)["note"]

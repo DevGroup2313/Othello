@@ -1,0 +1,123 @@
+# Othello v2: Stages 1 and 2
+
+Othello v2 is a rebuild with an HTML base. Each pipeline stage runs in its own sandbox. This first part contains
+Stage 1 (news and research) and Stage 2 (reading and reactions). Stages 3 onwards from v1 are not yet rebuilt.
+
+Start it from the repository folder:
+
+```bash
+python -m v2.host
+```
+
+Add `--browser` to open it in your web browser instead of its own window. Data is kept in `~/OthelloData/v2`,
+or in the folder named by `--data-dir`.
+
+## How the stages are kept apart
+
+* The host (`v2/host.py`) opens one window with a side menu. Each stage's page sits in a sandboxed frame.
+* Each stage is a **separate program** (its "helper"). It runs on its own local port, so its page is a separate
+  web origin: the shell cannot read a stage's page, and one stage cannot read another's.
+* Each helper writes only inside **its own folder** (`stage1/`, `stage2/`), each with `inbox`, `outbox` and `data`.
+* Each helper may contact only the **addresses on its own list**. Stage 1 may reach Clavis, the host's model gateway
+  and the news feeds a person added. Stage 2 may reach Clavis and the gateway only, so it never contacts X or
+  TikTok itself. Every request and every socket connection is checked against the list.
+* Each helper has its **own key**. Its page receives the key, and its API refuses calls without it or from another site.
+* Stages pass results only through **hand-over files**. Stage 1 writes `outbox/handover.json`. The host copies it,
+  read-only, to `stage2/inbox/stage1.json`. Stage 2's hand-over is ready for Stage 3.
+* Stages **never see API keys**. They ask the host for a task (for example "extract"), and the host uses the model
+  chosen for that task in Settings. The host records which stage asked for each model call.
+* Each stage keeps its own **record**. It is a chained log, so a changed or deleted line is noticed.
+
+**Limits.** These rules are enforced inside the programs. They are not an operating-system sandbox such as macOS
+App Sandbox or a Windows AppContainer. A determined program on the same computer could ignore them. Moving each
+helper into an operating-system sandbox would be a later step.
+
+## Stage 1: news and research
+
+1. **Collect.** Collect headlines from news feeds and from GDELT searches. Bad feeds are explained, not hidden (see
+   "The feed error" below).
+2. **Find events several outlets report.** Headlines from two or more outlets are grouped when their wording is
+   similar and they appeared within 72 hours of each other. The grouping can be wrong, so each article has a
+   "Remove from this event" button.
+3. **Research through Clavis.** Each article is read through Clavis's research service. Clavis honours robots.txt,
+   waits between requests to one site and keeps nothing. Clavis then searches for up to four more independent
+   sources. A model lists each article's claims. Only claims, quotes of at most about 25 words and links are kept:
+   **article text is never stored or handed on**. Each claim is checked, and a figure or quote that is not in the
+   article is marked "check".
+4. **Compare outlets.** A model sorts the claims into three groups: reported the same way by several outlets;
+   conflicting accounts, with every outlet's version side by side; and reported by one outlet only.
+5. **Outlet profiles.** Each outlet's profile builds up as events are researched. It shows articles, events,
+   "first to report", agreement, and the points where the outlet's account differed from most others. Each point is
+   listed with the other versions, and a person can keep the flag or mark it "not a real difference". Following your
+   choice, nothing is hidden: an outlier is flagged, not removed. A difference is not proof of error.
+6. **Send events to Stage 2.**
+
+Every step works without a model. When no model is chosen, pages are still read and claims can be added and compared
+by hand.
+
+## Stage 2: reading and reactions
+
+Posts are **never collected by a program**. For each event, "Search on X in Clavis" or "Search on TikTok in Clavis"
+opens that site's own search in Clavis's research window. You can sign in there with your own account. You read and
+choose. When you select the words you want to keep (a caption, a comment, a transcript line) and press **Save to
+Othello**, only these are sent to Stage 2: the address, the page title, the words you selected and your note. The
+Save panel is closed to the page's own scripts, and it uses a key that only Othello and Clavis know. You can also add
+a post by hand: a link, pasted words or a screenshot.
+
+Every post keeps its author's handle and link and is shown as theirs. Posts are gathered for information only, to see
+how different people react and to link reactions to what the news reported. They are never republished as Othello's
+work.
+
+A reader model then reads each saved post. It notes the post's stance towards the news accounts, whose point of view
+it is, its mood, whether the author says they saw the event, and which Stage 1 claims it supports, contradicts or adds
+to. A **social listening brief** is then written for the event. It follows the layout of the open
+`social-listening-brief` skill (ScrapeCreators, MIT licence): summary, themes with evidence, notable posts and
+caveats. It also adds different perspectives side by side, where people back or dispute the news reports, and new
+leads to check. Post numbers the model invents are dropped. The brief always carries these caveats: the sample is only
+what a person saved; communities are not averaged together; engagement is not truth; posts belong to their authors.
+
+The skill itself fetches posts through a paid scraping API. Othello does not use that API. Following your choice,
+posts come only from your own browsing.
+
+## Clavis as Othello's browser
+
+Clavis (DevGroup2313/clavis-mac, branch `claude/othello-research-service`) gains a local research service. It uses no
+AI. It answers only on 127.0.0.1, only with the key that Clavis writes to `service.json` in its data folder:
+
+| Ability | What it does |
+|---|---|
+| search | Asks GDELT, Wikipedia, Hacker News and Marginalia, the same open indexes as Clavis's page. |
+| read | Fetches one page if robots.txt allows. Returns its main text, headline, date, authors and cited links; keeps nothing. Refuses local addresses. |
+| browse | Opens a research window for a person, with the Save to Othello panel. |
+
+What was taken from ScrapeGraphAI (MIT licence), after reading its code: the order of the steps (search, fetch, clean,
+split, extract with a model, merge). What was deliberately **not** taken: its `force_scraping` setting (on by default)
+that overrides robots.txt; its prompt line telling the model to ignore text that asks it not to extract; and its
+anti-bot browser services. Othello's model sees only the text Clavis was allowed to read.
+
+## The feed error
+
+The message `error: Could not read the feed: <unknown>:10:65835: not well-formed (invalid token)` comes from Python's
+XML reader. It means: at line 10, character 65,835 of what the address sent, there is something that is not allowed
+in XML. A line that long is almost never a news feed. It is usually a web page. The address most likely sent an HTML
+page (a cookie or consent page, a bot check, a page that replaced a moved feed, or the site's home page), and the
+feed reader tried to read it as XML. I could not confirm which feed caused it without knowing the address.
+
+The fix (on `claude/othello-v1`, commit e758d7d, and used by v2 Stage 1) does three things. It recognises a web page
+and says so in plain words. It follows the feed link that the page itself advertises, if there is one. It removes
+characters that XML forbids before giving up. The source's status then says what happened and which address to use
+instead.
+
+## Tests
+
+```bash
+python -m pytest v2/tests
+```
+
+Nine tests run. One test covers the whole path: real helper programs, the real Clavis service, three stand-in news
+sites and a stand-in model. It goes from collection to the Stage 2 brief and checks the keys, the hand-over files and
+that no article text is stored. Clavis's own tests are run with `python3 -I tests/t_service.py` in Clavis-Mac.
+
+## Model tests
+
+See `v2/eval/RESULTS.md`.

@@ -1,0 +1,376 @@
+"""Othello v2: the host. Starts the HTML shell and each stage in its own sandbox, and lends them models.
+
+    python -m v2.host                 (opens Othello's window; --browser opens your browser instead)
+
+* Every stage is a separate program (a "helper") with its own folder, its own port (so its page is a
+  separate web origin), its own key and its own short list of addresses it may contact.
+* Stages hand results on only through hand-over files: the host copies a stage's outbox/handover.json,
+  read-only, into the next stage's inbox.
+* The host keeps the API keys and runs the models. A stage asks for a task ("extract", "social_read"...);
+  the host's profile decides which model does it. Stages never see a key.
+"""
+
+from __future__ import annotations
+
+import argparse
+import base64
+import json
+import os
+import secrets
+import shutil
+import socket
+import subprocess
+import sys
+import threading
+import time
+from pathlib import Path
+from typing import Callable
+
+ROOT = Path(__file__).resolve().parent
+sys.path.insert(0, str(ROOT.parent))
+
+from v2.common.record import Record  # noqa: E402
+from v2.common.server import ApiError, App  # noqa: E402
+
+STAGES = [
+    {"id": "stage1", "name": "1 · News and research", "module": "v2.stage1.helper"},
+    {"id": "stage2", "name": "2 · Reading and reactions", "module": "v2.stage2.helper"},
+]
+HANDOVERS = [("stage1", "stage2")]   # (from, to)
+TASKS = {
+    "extract": "Stage 1: read an article and list its claims",
+    "compare": "Stage 1: compare what outlets say about one event",
+    "queries": "Stage 1: choose searches for more sources",
+    "social_read": "Stage 2: read a saved post",
+    "social_brief": "Stage 2: write the social listening brief",
+}
+DEFAULT_PROFILE = {
+    "models": {task: {"provider": "builtin", "model": "qwen3-vl-4b"} for task in TASKS},
+    "connections": {"ollama": "http://127.0.0.1:11434", "openai_compat": ""},
+}
+
+
+def free_port() -> int:
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        return s.getsockname()[1]
+
+
+class Keys:
+    """API keys, encrypted with a key file kept beside them (the plan's answer M2)."""
+
+    def __init__(self, folder: Path):
+        self.folder = folder
+        self.file = folder / "keys.json"
+
+    def _fernet(self):
+        from cryptography.fernet import Fernet
+        secret = self.folder / "secret.key"
+        if not secret.exists():
+            fd = os.open(secret, os.O_WRONLY | os.O_CREAT, 0o600)
+            with os.fdopen(fd, "wb") as fh:
+                fh.write(Fernet.generate_key())
+        return Fernet(secret.read_bytes())
+
+    def _all(self) -> dict:
+        try:
+            return json.loads(self.file.read_text())
+        except (OSError, ValueError):
+            return {}
+
+    def set(self, provider: str, key: str) -> None:
+        data = self._all()
+        if key:
+            data[provider] = self._fernet().encrypt(key.encode()).decode()
+        else:
+            data.pop(provider, None)
+        self.file.write_text(json.dumps(data))
+
+    def get(self, provider: str) -> str | None:
+        env = {"anthropic": "ANTHROPIC_API_KEY", "openai_compat": "OPENAI_API_KEY"}.get(provider)
+        token = self._all().get(provider)
+        if token:
+            return self._fernet().decrypt(token.encode()).decode()
+        return os.environ.get(env) if env else None
+
+    def status(self) -> dict:
+        data = self._all()
+        return {p: ("saved" if p in data else "from environment" if self.get(p) else "not set") for p in ("anthropic", "openai_compat")}
+
+
+class Gateway:
+    """Runs a stage's model request with the model the profile chose for that task."""
+
+    def __init__(self, folder: Path, profile_file: Path, keys: Keys, factory: Callable | None = None):
+        self.folder, self.profile_file, self.keys = folder, profile_file, keys
+        self.factory = factory   # tests pass a stand-in: factory(provider, model) -> object with chat()/vision()/embed()
+        self._providers: dict = {}
+        self._engine = None
+
+    def profile(self) -> dict:
+        try:
+            saved = json.loads(self.profile_file.read_text())
+        except (OSError, ValueError):
+            saved = {}
+        out = json.loads(json.dumps(DEFAULT_PROFILE))
+        for k in ("models", "connections"):
+            out[k].update(saved.get(k) or {})
+        return out
+
+    def save_profile(self, data: dict) -> dict:
+        prof = self.profile()
+        for task, spec in (data.get("models") or {}).items():
+            if task in TASKS and spec.get("provider") in ("builtin", "ollama", "openai_compat", "anthropic", "none"):
+                prof["models"][task] = {"provider": spec["provider"], "model": str(spec.get("model") or "")[:120]}
+        for k in ("ollama", "openai_compat"):
+            if k in (data.get("connections") or {}):
+                prof["connections"][k] = str(data["connections"][k])[:300]
+        self.profile_file.write_text(json.dumps(prof, indent=1))
+        return prof
+
+    def _provider(self, name: str):
+        if self.factory:
+            return self.factory(name)
+        if name in self._providers:
+            return self._providers[name]
+        from othello.models.providers import AnthropicProvider, OllamaProvider, OpenAICompatProvider
+        conn = self.profile()["connections"]
+        if name == "builtin":
+            from othello import engine
+            from othello.models.builtin import BuiltinProvider
+            if self._engine is None:
+                self._engine = engine.configure(self.folder)
+            p = BuiltinProvider(self._engine, offline=False)
+        elif name == "ollama":
+            p = OllamaProvider(conn["ollama"], offline=False)
+        elif name == "openai_compat":
+            p = OpenAICompatProvider(conn["openai_compat"], api_key=self.keys.get("openai_compat"), offline=False)
+        elif name == "anthropic":
+            p = AnthropicProvider(api_key=self.keys.get("anthropic"), offline=False)
+        else:
+            raise ApiError(400, "No model is chosen for this task. Choose one in Settings, or do this step by hand.")
+        self._providers[name] = p
+        return p
+
+    def chat(self, body: dict) -> dict:
+        task = body.get("task")
+        if task not in TASKS:
+            raise ApiError(400, f"unknown task {task}")
+        spec = self.profile()["models"][task]
+        if spec["provider"] == "none":
+            raise ApiError(409, f"No model is set for “{TASKS[task]}”: this step is done by hand.")
+        p = self._provider(spec["provider"])
+        started = time.time()
+        system, user = str(body.get("system") or ""), str(body.get("user") or "")
+        if body.get("json"):
+            system += "\nReply with JSON only, no other text."
+        try:
+            if body.get("images"):
+                images = [base64.b64decode(i) for i in body["images"]]
+                r = p.vision(model=spec["model"], prompt=system + "\n\n" + user, images=images,
+                             max_tokens=int(body.get("max_tokens") or 1500))
+            else:
+                r = p.chat(model=spec["model"], system=system, user=user, temperature=body.get("temperature"),
+                           max_tokens=int(body.get("max_tokens") or 1500))
+        except Exception as e:  # the stage hears why in plain words
+            raise ApiError(502, f"The model ({spec['provider']}/{spec['model']}) could not answer: {e}")
+        return {"text": r.text, "model": f"{spec['provider']}/{spec['model']}", "served": getattr(r, "model", None),
+                "seconds": round(time.time() - started, 2), "input_tokens": getattr(r, "input_tokens", None),
+                "output_tokens": getattr(r, "output_tokens", None)}
+
+    def close(self) -> None:
+        for p in self._providers.values():
+            try:
+                p.close()
+            except Exception:
+                pass
+        if self._engine is not None:
+            self._engine.stop_all()
+
+
+class Host:
+    def __init__(self, data_dir: Path, *, factory: Callable | None = None, clavis_service: str | None = None,
+                 extra_allow: dict | None = None):
+        self.data = Path(data_dir)
+        self.host_dir = self.data / "host"
+        self.host_dir.mkdir(parents=True, exist_ok=True)
+        self.keys = Keys(self.host_dir)
+        self.gateway = Gateway(self.host_dir, self.host_dir / "profile.json", self.keys, factory)
+        self.record = Record(self.host_dir / "record.jsonl")
+        self.procs: dict[str, subprocess.Popen] = {}
+        self.stage_info: dict[str, dict] = {}
+        self.clavis_service = clavis_service
+        self.extra_allow = extra_allow or {}
+        self._stop = threading.Event()
+        self.shell = App(ROOT / "shell", name="shell")
+        self.gw = App(ROOT / "shell", name="gateway")
+        self._routes()
+
+    # -------------------------------------------------- the shell's and the gateway's API
+
+    def _routes(self) -> None:
+        s, g = self.shell, self.gw
+
+        @s.route("GET", "/api/config")
+        def config(body, q):
+            return {"stages": [{"id": st["id"], "name": st["name"], "url": self.stage_info.get(st["id"], {}).get("url"),
+                                "running": self.procs.get(st["id"]) is not None and self.procs[st["id"]].poll() is None}
+                               for st in STAGES],
+                    "handovers": self.handover_status()}
+
+        @s.route("GET", "/api/settings")
+        def settings(body, q):
+            return {"profile": self.gateway.profile(), "tasks": TASKS, "keys": self.keys.status()}
+
+        @s.route("POST", "/api/settings")
+        def save_settings(body, q):
+            prof = self.gateway.save_profile(body)
+            for provider, key in (body.get("keys") or {}).items():
+                if provider in ("anthropic", "openai_compat"):
+                    self.keys.set(provider, str(key or ""))
+                    self.record.add("key_changed", "person", provider=provider, set=bool(key))
+            self.record.add("profile_saved", "person", models=prof["models"])
+            return {"profile": prof, "keys": self.keys.status()}
+
+        @s.route("GET", "/api/record")
+        def record(body, q):
+            return {"entries": self.record.entries(), "check": self.record.verify()}
+
+        def stage_of(headers) -> str:
+            token = headers.get("X-Token") or ""
+            for sid, info in self.stage_info.items():
+                if secrets.compare_digest(token, info["gateway_token"]):
+                    return sid
+            raise ApiError(403, "not allowed")
+
+        @g.route("POST", "/api/models/chat", open_route=True)
+        def chat(body, q, headers):
+            sid = stage_of(headers)
+            out = self.gateway.chat(body)
+            self.record.add("model_call", sid, task=body.get("task"), model=out["model"], seconds=out["seconds"])
+            return out
+
+    def handover_status(self) -> list[dict]:
+        out = []
+        for src, dst in HANDOVERS:
+            f = self.data / src / "outbox" / "handover.json"
+            out.append({"from": src, "to": dst, "exists": f.exists(),
+                        "updated": time.strftime("%Y-%m-%d %H:%M", time.localtime(f.stat().st_mtime)) if f.exists() else None})
+        return out
+
+    # -------------------------------------------------- stages
+
+    def start(self, shell_port: int = 0) -> str:
+        self.shell.serve(shell_port)
+        self.gw.serve(0)
+        for st in STAGES:
+            self.start_stage(st)
+        threading.Thread(target=self._copy_handovers, name="handovers", daemon=True).start()
+        self.record.add("host_started", "system", stages=[s["id"] for s in STAGES])
+        return f"http://127.0.0.1:{self.shell.port}/"
+
+    def start_stage(self, st: dict) -> None:
+        folder = self.data / st["id"]
+        folder.mkdir(parents=True, exist_ok=True)
+        token, gw_token = secrets.token_urlsafe(24), secrets.token_urlsafe(24)
+        ready = folder / "ready.json"
+        ready.unlink(missing_ok=True)
+        allow = [f"127.0.0.1:{self.gw.port}"] + list(self.extra_allow.get(st["id"], []))
+        clavis = self.clavis_service or self._clavis_url()
+        if clavis:
+            allow.append(clavis)
+        env = {k: v for k, v in os.environ.items() if not k.endswith(("_API_KEY", "_TOKEN", "_SECRET"))}
+        env["PYTHONPATH"] = str(ROOT.parent)
+        if self.clavis_service and os.environ.get("OTHELLO_CLAVIS_SERVICE"):
+            env["OTHELLO_CLAVIS_SERVICE"] = os.environ["OTHELLO_CLAVIS_SERVICE"]
+        env["OTHELLO_STAGE_TOKEN"], env["OTHELLO_GATEWAY_TOKEN"] = token, gw_token
+        cmd = [sys.executable, "-m", st["module"], "--dir", str(folder), "--port", "0",
+               "--gateway", f"http://127.0.0.1:{self.gw.port}",
+               "--allow", ",".join(allow), "--shell-origin", f"http://127.0.0.1:{self.shell.port}"]
+        log = open(folder / "helper.log", "ab")
+        kwargs = {"creationflags": getattr(subprocess, "CREATE_NO_WINDOW", 0)} if sys.platform.startswith("win") else {}
+        self.procs[st["id"]] = subprocess.Popen(cmd, cwd=str(folder), env=env, stdout=log, stderr=subprocess.STDOUT, **kwargs)
+        port = None
+        for _ in range(600):  # wait until the helper says which port it took (up to a minute on a slow computer)
+            if ready.exists():
+                try:
+                    port = json.loads(ready.read_text())["port"]
+                    break
+                except (OSError, ValueError, KeyError):
+                    pass
+            if self.procs[st["id"]].poll() is not None:
+                break
+            time.sleep(0.1)
+        if port is None:
+            self.record.add("stage_failed_to_start", "system", stage=st["id"], log=str(folder / "helper.log"))
+            self.stage_info[st["id"]] = {"url": None, "token": token, "gateway_token": gw_token}
+            return
+        self.stage_info[st["id"]] = {"url": f"http://127.0.0.1:{port}/", "token": token, "gateway_token": gw_token}
+
+    def _clavis_url(self) -> str | None:
+        from v2.common.clients import clavis_service_file
+        try:
+            return json.loads(clavis_service_file().read_text())["url"]
+        except (OSError, ValueError, KeyError):
+            return "127.0.0.1:42072"   # Clavis's usual address, allowed even before Clavis is opened
+
+    def _copy_handovers(self) -> None:
+        seen: dict[str, float] = {}
+        while not self._stop.is_set():
+            for src, dst in HANDOVERS:
+                f = self.data / src / "outbox" / "handover.json"
+                if f.exists() and f.stat().st_mtime != seen.get(src):
+                    target = self.data / dst / "inbox" / f"{src}.json"
+                    target.parent.mkdir(parents=True, exist_ok=True)
+                    if target.exists():
+                        target.chmod(0o644)
+                    shutil.copyfile(f, target)
+                    target.chmod(0o444)   # read-only for the receiving stage
+                    seen[src] = f.stat().st_mtime
+                    self.record.add("handover_copied", "system", source=src, to=dst)
+            self._stop.wait(1.0)
+
+    def stop(self) -> None:
+        self._stop.set()
+        for p in self.procs.values():
+            p.terminate()
+        for p in self.procs.values():
+            try:
+                p.wait(timeout=10)
+            except subprocess.TimeoutExpired:
+                p.kill()
+        self.gateway.close()
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(prog="othello-v2")
+    parser.add_argument("--data-dir", default=os.environ.get("OTHELLO_DATA_DIR") or str(Path.home() / "OthelloData" / "v2"))
+    parser.add_argument("--port", type=int, default=0)
+    parser.add_argument("--browser", action="store_true", help="open in the browser instead of Othello's own window")
+    parser.add_argument("--no-window", action="store_true", help="serve only (for tests)")
+    args = parser.parse_args(argv)
+    host = Host(Path(args.data_dir))
+    url = host.start(args.port)
+    print(f"Othello v2 is at {url}", flush=True)
+    try:
+        if args.no_window:
+            while True:
+                time.sleep(3600)
+        elif args.browser:
+            import webbrowser
+            webbrowser.open(url)
+            while True:
+                time.sleep(3600)
+        else:
+            import webview
+            webview.create_window("Othello", url, width=1360, height=900, min_size=(900, 600))
+            webview.start(private_mode=False, storage_path=str(host.host_dir / "webview"))
+    except KeyboardInterrupt:
+        pass
+    finally:
+        host.stop()
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

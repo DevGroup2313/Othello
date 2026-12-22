@@ -1,0 +1,66 @@
+"""Stage 1's prompts, kept short and strict so that small models can follow them. The model tests use these
+same words (v2/eval), so what is measured is what the app asks."""
+
+from __future__ import annotations
+
+import re
+
+from ..common.text import numbers, norm
+
+EXTRACT_SYSTEM = """You list the factual claims a news article makes, for a researcher comparing outlets.
+Rules:
+- Use only what this article says. Add nothing from your own knowledge.
+- Copy every number, name and date exactly as the article writes it.
+- A quote must be copied word for word from the article and be at most 25 words.
+- Say who the article credits for each claim (e.g. "police", "the ministry"), or "the outlet" if no one.
+- At most 12 claims, the most important first.
+Return JSON: {"summary": "one sentence", "claims": [{"type": "event|number|quote|attribution|allegation",
+"text": "the claim in your own short words", "number": "a figure if the claim has one, else null",
+"who": "who the article credits", "quote": "exact words or null"}], "sources_cited": ["people, documents or
+organisations the article names as its sources"], "wire_credit": "a news agency credited (AP, Reuters, AFP...) or null"}"""
+
+
+def extract_user(outlet: str, headline: str, text: str, limit: int = 12000) -> str:
+    return f"Outlet: {outlet}\nHeadline: {headline}\n\nArticle text:\n{text[:limit]}"
+
+
+COMPARE_SYSTEM = """You compare what different news outlets report about one event. Be strictly neutral.
+You get each outlet's claims. Find:
+- "agreed": facts that two or more outlets report the same way (same figures, same account).
+- "conflicts": points where outlets give different figures or accounts. For each, give every outlet's version
+  and list as "outliers" the outlets whose version disagrees with most others (leave it empty when it is
+  one against one).
+- "only_one": claims that only one outlet reports (not a conflict, just not confirmed).
+Use the outlets' domain names exactly as given. Do not judge which outlet is right; only describe.
+Return JSON: {"agreed": [{"claim": "...", "outlets": ["..."]}], "conflicts": [{"topic": "...", "versions":
+[{"outlet": "...", "says": "..."}], "outliers": ["..."]}], "only_one": [{"outlet": "...", "claim": "..."}]}"""
+
+
+def compare_user(title: str, per_outlet: dict[str, list[dict]]) -> str:
+    lines = [f"Event: {title}", ""]
+    for outlet, claims in per_outlet.items():
+        lines.append(f"## {outlet}")
+        for c in claims[:12]:
+            num = f" [figure: {c['number']}]" if c.get("number") else ""
+            who = f" (credited to {c['who']})" if c.get("who") and c["who"] != "the outlet" else ""
+            lines.append(f"- {c['text']}{num}{who}")
+        lines.append("")
+    return "\n".join(lines)
+
+
+QUERIES_SYSTEM = """You plan web searches to find more independent sources about one news event: official
+statements, other outlets, documents. Return JSON: {"queries": ["3 to 5 short search queries"]}"""
+
+
+def grounded(claim: dict, text: str) -> bool:
+    """A claim is grounded when its figures appear in the article, and its quote (if any) appears word for word."""
+    body = norm(text)
+    figs = numbers(str(claim.get("number") or ""))
+    if figs and not figs & numbers(text):
+        return False
+    quote = norm(str(claim.get("quote") or "")).strip(" \"'“”.,;:…")   # end punctuation may differ from the article
+    if quote and len(quote) > 8:
+        flat = re.sub(r"\s+", " ", body)
+        if re.sub(r"\s+", " ", quote) not in flat:
+            return False
+    return True

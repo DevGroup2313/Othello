@@ -1,0 +1,96 @@
+"""Stage 1's own database, in its own folder. Articles' full text is never stored: only headlines, links,
+page details, the claims a model (or a person) listed, and short quotes, so reporters' work stays theirs."""
+
+from __future__ import annotations
+
+import json
+import sqlite3
+import threading
+import time
+from pathlib import Path
+
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS sources (id INTEGER PRIMARY KEY, kind TEXT NOT NULL, name TEXT NOT NULL, url TEXT,
+  query TEXT, enabled INTEGER NOT NULL DEFAULT 1, last_status TEXT, last_run TEXT);
+CREATE TABLE IF NOT EXISTS outlets (id INTEGER PRIMARY KEY, domain TEXT UNIQUE NOT NULL, name TEXT, owner_group TEXT,
+  notes TEXT);
+CREATE TABLE IF NOT EXISTS articles (id INTEGER PRIMARY KEY, outlet_id INTEGER NOT NULL REFERENCES outlets(id),
+  url TEXT UNIQUE NOT NULL, headline TEXT NOT NULL, published_at TEXT, time_is TEXT, fetched_at TEXT NOT NULL,
+  language TEXT, source_id INTEGER, origin TEXT NOT NULL DEFAULT 'feed');
+CREATE TABLE IF NOT EXISTS events (id INTEGER PRIMARY KEY, title TEXT NOT NULL, created_at TEXT NOT NULL,
+  status TEXT NOT NULL DEFAULT 'open', researched_at TEXT, method TEXT);
+CREATE TABLE IF NOT EXISTS event_articles (event_id INTEGER NOT NULL REFERENCES events(id) ON DELETE CASCADE,
+  article_id INTEGER NOT NULL REFERENCES articles(id), role TEXT NOT NULL DEFAULT 'overlap',
+  PRIMARY KEY (event_id, article_id));
+CREATE TABLE IF NOT EXISTS reads (id INTEGER PRIMARY KEY, article_id INTEGER NOT NULL REFERENCES articles(id),
+  status TEXT NOT NULL, title TEXT, site TEXT, published TEXT, authors TEXT, characters INTEGER, links TEXT,
+  note TEXT, error TEXT, read_at TEXT NOT NULL, summary TEXT, wire_credit TEXT, model TEXT, seconds REAL);
+CREATE TABLE IF NOT EXISTS claims (id INTEGER PRIMARY KEY, event_id INTEGER NOT NULL REFERENCES events(id) ON DELETE CASCADE,
+  article_id INTEGER NOT NULL REFERENCES articles(id), kind TEXT, text TEXT NOT NULL, number TEXT, who TEXT,
+  quote TEXT, grounded INTEGER, method TEXT NOT NULL, created_at TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS comparisons (event_id INTEGER PRIMARY KEY REFERENCES events(id) ON DELETE CASCADE,
+  result TEXT NOT NULL, method TEXT NOT NULL, created_at TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS flags (id INTEGER PRIMARY KEY, event_id INTEGER NOT NULL REFERENCES events(id) ON DELETE CASCADE,
+  outlet_id INTEGER NOT NULL REFERENCES outlets(id), topic TEXT NOT NULL, outlet_says TEXT, others_say TEXT,
+  status TEXT NOT NULL DEFAULT 'open', created_at TEXT NOT NULL, decided_by TEXT);
+"""
+
+
+def now() -> str:
+    return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+
+
+class Store:
+    def __init__(self, path: Path):
+        self.path = Path(path)
+        self._local = threading.local()
+        with self.conn() as c:
+            c.executescript(SCHEMA)
+
+    def conn(self) -> sqlite3.Connection:
+        c = getattr(self._local, "c", None)
+        if c is None:
+            c = sqlite3.connect(self.path, timeout=30)
+            c.row_factory = sqlite3.Row
+            c.execute("PRAGMA foreign_keys = ON")
+            c.execute("PRAGMA journal_mode = WAL")
+            self._local.c = c
+        return c
+
+    def all(self, sql: str, args: tuple = ()) -> list[dict]:
+        return [dict(r) for r in self.conn().execute(sql, args).fetchall()]
+
+    def one(self, sql: str, args: tuple = ()) -> dict | None:
+        r = self.conn().execute(sql, args).fetchone()
+        return dict(r) if r else None
+
+    def run(self, sql: str, args: tuple = ()) -> int:
+        c = self.conn()
+        cur = c.execute(sql, args)
+        c.commit()
+        return cur.lastrowid
+
+    def outlet(self, domain: str, name: str | None = None) -> int:
+        domain = (domain or "unknown").lower()
+        domain = domain[4:] if domain.startswith("www.") else domain
+        row = self.one("SELECT id, name FROM outlets WHERE domain = ?", (domain,))
+        if row:
+            if name and not row["name"]:
+                self.run("UPDATE outlets SET name = ? WHERE id = ?", (name, row["id"]))
+            return row["id"]
+        return self.run("INSERT INTO outlets (domain, name) VALUES (?, ?)", (domain, name))
+
+    def add_article(self, *, url: str, headline: str, domain: str, outlet_name: str | None, published_at: str | None,
+                    time_is: str, language: str | None, source_id: int | None, origin: str = "feed") -> tuple[int, bool]:
+        row = self.one("SELECT id FROM articles WHERE url = ?", (url,))
+        if row:
+            return row["id"], False
+        oid = self.outlet(domain, outlet_name)
+        aid = self.run("INSERT INTO articles (outlet_id, url, headline, published_at, time_is, fetched_at, language, "
+                       "source_id, origin) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                       (oid, url, headline[:500], published_at, time_is, now(), language, source_id, origin))
+        return aid, True
+
+    @staticmethod
+    def dumps(x) -> str:
+        return json.dumps(x, ensure_ascii=False)

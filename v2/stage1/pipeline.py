@@ -1,0 +1,347 @@
+"""Stage 1's work: collect headlines, find the events several outlets report, research them through Clavis,
+compare what each outlet says, and keep a profile of every outlet.
+
+When an outlet's account of an event disagrees with most others, it is flagged in that outlet's profile and the
+point is marked "conflicting accounts", with every version side by side. Nothing is hidden or dropped (the
+person's choice, 22 December 2026).
+"""
+
+from __future__ import annotations
+
+import json
+import time
+import urllib.parse
+from collections import defaultdict
+from datetime import datetime, timedelta, timezone
+
+from ..common.clients import Clavis, Models, ServiceError, parse_json_reply
+from ..common.record import Record
+from ..common.sandbox import Sandbox, handover_doc
+from ..common.text import cosine, tfidf_vectors
+from . import prompts
+from .store import Store, now
+
+OVERLAP_THRESHOLD = 0.30
+OVERLAP_HOURS = 72
+EXTRA_SOURCES = 4   # more sources read per event, found through Clavis's search
+
+
+def domain_of(url: str) -> str:
+    host = (urllib.parse.urlsplit(url).hostname or "").lower()
+    return host[4:] if host.startswith("www.") else host
+
+
+def parse_time(value) -> datetime | None:
+    if not value:
+        return None
+    try:
+        t = datetime.fromisoformat(str(value).replace("Z", "+00:00"))
+        return t if t.tzinfo else t.replace(tzinfo=timezone.utc)
+    except ValueError:
+        return None
+
+
+class Stage1:
+    def __init__(self, sb: Sandbox, store: Store, record: Record, clavis: Clavis, models: Models, progress=None):
+        self.sb, self.db, self.record, self.clavis, self.models = sb, store, record, clavis, models
+        self.progress = progress or (lambda *a: None)
+
+    # -------------------------------------------------- collecting
+
+    def collect(self) -> dict:
+        from othello.collectors.rss import discover_feeds, read_feed   # the tested feed reader (with the bad-feed fixes)
+        stats = {"sources": 0, "new": 0, "seen": 0, "errors": []}
+        sources = self.db.all("SELECT * FROM sources WHERE enabled = 1")
+        for i, src in enumerate(sources):
+            self.progress(i, len(sources), f"Collecting {src['name']}")
+            stats["sources"] += 1
+            try:
+                if src["kind"] == "rss":
+                    status, headers, body = self.sb.fetch(src["url"], headers={"User-Agent": "Othello/2 (news research)",
+                                                                               "Accept": "application/rss+xml, application/xml, */*"})
+                    if status >= 400:
+                        raise RuntimeError(f"the feed answered HTTP {status}")
+                    result, found = read_feed(body, base_url=src["url"], source_language=None, headers=headers)
+                    if result.error and found and self.sb.allowed(found[0]):
+                        status, headers, body = self.sb.fetch(found[0])
+                        result, _ = read_feed(body, base_url=found[0], source_language=None, headers=headers)
+                    if result.error:
+                        raise RuntimeError(result.error)
+                    records = [{"url": r["url"], "headline": r["headline"], "published_at": r["published_at"],
+                                "time_is": r["time_source"], "outlet_name": r.get("outlet_name"), "language": r.get("language")}
+                               for r in result.records]
+                else:   # a GDELT search, asked through Clavis
+                    found = self.clavis.search(src["query"], ["gdelt"], 50)
+                    if found.get("problems", {}).get("gdelt"):
+                        raise RuntimeError("GDELT: " + found["problems"]["gdelt"])
+                    records = [{"url": r["url"], "headline": r["title"], "published_at": r.get("date"),
+                                "time_is": "first seen by GDELT", "outlet_name": r.get("site"), "language": r.get("language")}
+                               for r in found.get("results", []) if r.get("url") and r.get("title")]
+                new = 0
+                for r in records:
+                    _aid, made = self.db.add_article(url=r["url"], headline=r["headline"], domain=domain_of(r["url"]),
+                                                     outlet_name=r.get("outlet_name"), published_at=r["published_at"],
+                                                     time_is=r["time_is"], language=r.get("language"), source_id=src["id"])
+                    new += made
+                stats["new"] += new
+                stats["seen"] += len(records)
+                status_text = f"ok: {new} new of {len(records)}"
+            except Exception as e:   # one source failing never stops the others
+                status_text = f"error: {e}"
+                stats["errors"].append({"source": src["name"], "error": str(e)})
+            self.db.run("UPDATE sources SET last_status = ?, last_run = ? WHERE id = ?", (status_text, now(), src["id"]))
+        self.record.add("collected", "system", **stats)
+        return stats
+
+    # -------------------------------------------------- events several outlets report
+
+    def find_overlaps(self, threshold: float = OVERLAP_THRESHOLD, hours: int = OVERLAP_HOURS) -> dict:
+        arts = self.db.all("SELECT a.id, a.headline, a.published_at, a.outlet_id FROM articles a WHERE a.id NOT IN "
+                           "(SELECT article_id FROM event_articles) ORDER BY a.published_at")
+        vecs = tfidf_vectors([a["headline"] for a in arts])
+        parent = list(range(len(arts)))
+
+        def find(i):
+            while parent[i] != i:
+                parent[i] = parent[parent[i]]
+                i = parent[i]
+            return i
+        for i in range(len(arts)):
+            ti = parse_time(arts[i]["published_at"])
+            for j in range(i + 1, len(arts)):
+                tj = parse_time(arts[j]["published_at"])
+                if ti and tj and abs(ti - tj) > timedelta(hours=hours):
+                    continue
+                if cosine(vecs[i], vecs[j]) >= threshold:
+                    parent[find(i)] = find(j)
+        groups = defaultdict(list)
+        for i in range(len(arts)):
+            groups[find(i)].append(i)
+        made = 0
+        for members in groups.values():
+            if len({arts[i]["outlet_id"] for i in members}) < 2:
+                continue   # one outlet alone is not an overlap
+            centre = max(members, key=lambda i: sum(cosine(vecs[i], vecs[j]) for j in members))
+            eid = self.db.run("INSERT INTO events (title, created_at, method) VALUES (?, ?, ?)",
+                              (arts[centre]["headline"], now(), f"headline similarity ≥ {threshold}"))
+            for i in members:
+                self.db.run("INSERT OR IGNORE INTO event_articles (event_id, article_id) VALUES (?, ?)", (eid, arts[i]["id"]))
+            made += 1
+        self.record.add("overlaps_found", "system", events=made, threshold=threshold)
+        return {"events": made, "articles_checked": len(arts)}
+
+    # -------------------------------------------------- research through Clavis
+
+    def _extract(self, event_id: int, article: dict, page: dict) -> int:
+        outlet = self.db.one("SELECT domain FROM outlets WHERE id = ?", (article["outlet_id"],))["domain"]
+        reply = self.models.chat("extract", prompts.EXTRACT_SYSTEM,
+                                 prompts.extract_user(outlet, page.get("title") or article["headline"], page["text"]),
+                                 max_tokens=1800)
+        data = parse_json_reply(reply["text"])
+        claims = data.get("claims") if isinstance(data, dict) else data
+        n = 0
+        for c in (claims or [])[:12]:
+            if not isinstance(c, dict) or not c.get("text"):
+                continue
+            quote = (c.get("quote") or None)
+            if quote and len(quote.split()) > 30:
+                quote = " ".join(quote.split()[:30]) + "…"   # short quotes only
+            self.db.run("INSERT INTO claims (event_id, article_id, kind, text, number, who, quote, grounded, method, "
+                        "created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                        (event_id, article["id"], c.get("type"), str(c["text"])[:600],
+                         str(c["number"])[:60] if c.get("number") not in (None, "", "null") else None,
+                         str(c.get("who") or "")[:120] or None, quote, 1 if prompts.grounded(c, page["text"]) else 0,
+                         reply["model"], now()))
+            n += 1
+        return n, data if isinstance(data, dict) else {}, reply
+
+    def read_article(self, event_id: int, article: dict) -> dict:
+        done = self.db.one("SELECT * FROM reads WHERE article_id = ? AND status = 'done'", (article["id"],))
+        if done:
+            return done
+        try:
+            page = self.clavis.read(article["url"])
+        except ServiceError as e:
+            rid = self.db.run("INSERT INTO reads (article_id, status, error, read_at) VALUES (?, 'failed', ?, ?)",
+                              (article["id"], str(e), now()))
+            return {"id": rid, "status": "failed", "error": str(e)}
+        if page.get("refused") or page.get("error") or not page.get("text"):
+            why = page.get("refused") or page.get("error") or page.get("note") or "no text"
+            status = "refused" if page.get("refused") else "failed"
+            rid = self.db.run("INSERT INTO reads (article_id, status, title, site, note, error, read_at) VALUES "
+                              "(?, ?, ?, ?, ?, ?, ?)", (article["id"], status, page.get("title"), page.get("site"),
+                                                        page.get("note"), why, now()))
+            return {"id": rid, "status": status, "error": why}
+        started = time.time()
+        try:
+            n, data, reply = self._extract(event_id, article, page)
+        except (ServiceError, ValueError) as e:   # no model, or an unreadable answer: the page still counts as read
+            n, data, reply = 0, {"summary": None}, {"model": "none"}
+            page["note"] = ((page.get("note") or "") + f" Claims were not listed automatically ({e}); add them by hand.").strip()
+        rid = self.db.run(
+            "INSERT INTO reads (article_id, status, title, site, published, authors, characters, links, note, read_at, "
+            "summary, wire_credit, model, seconds) VALUES (?, 'done', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            (article["id"], page.get("title"), page.get("site"), page.get("published"), Store.dumps(page.get("authors") or []),
+             page.get("characters"), Store.dumps([l for l in page.get("links", []) if l.get("outside")][:40]), page.get("note"),
+             now(), str(data.get("summary") or "")[:500], str(data.get("wire_credit") or "")[:80] or None, reply["model"],
+             round(time.time() - started, 1)))
+        if page.get("published") and article.get("time_is") != "page":
+            self.db.run("UPDATE articles SET published_at = ?, time_is = 'page' WHERE id = ?", (page["published"], article["id"]))
+        return {"id": rid, "status": "done", "claims": n}
+
+    def research(self, event_id: int, extra: int = EXTRA_SOURCES) -> dict:
+        event = self.db.one("SELECT * FROM events WHERE id = ?", (event_id,))
+        if not event:
+            raise ValueError("event not found")
+        arts = self.db.all("SELECT a.* FROM articles a JOIN event_articles ea ON ea.article_id = a.id WHERE ea.event_id = ?",
+                           (event_id,))
+        out = {"read": 0, "refused": 0, "failed": 0, "extra_found": 0, "errors": []}
+        for i, a in enumerate(arts):
+            self.progress(i, len(arts) + extra, f"Reading {domain_of(a['url'])}")
+            r = self.read_article(event_id, a)
+            out["read" if r["status"] == "done" else r["status"]] += 1
+            if r.get("error"):
+                out["errors"].append(f"{domain_of(a['url'])}: {r['error']}")
+        # more independent sources, found through Clavis's search (no AI in Clavis; the queries are the event's own words)
+        try:
+            queries = [event["title"]]
+            try:
+                q = parse_json_reply(self.models.chat("queries", prompts.QUERIES_SYSTEM, f"Event: {event['title']}",
+                                                      max_tokens=300)["text"])
+                queries = [str(x) for x in (q.get("queries") or [])][:3] or queries
+            except Exception:
+                pass
+            known = {a["url"] for a in arts}
+            outlets = {domain_of(a["url"]) for a in arts}
+            found = []
+            for query in queries:
+                res = self.clavis.search(query, ["gdelt", "wikipedia", "hn"], 10)
+                for r in res.get("results", []):
+                    d = domain_of(r.get("url") or "")
+                    if r.get("url") and r["url"] not in known and d not in outlets and r.get("source") != "wikipedia":
+                        found.append(r)
+                        known.add(r["url"])
+                        outlets.add(d)
+            for r in found[:extra]:
+                aid, _ = self.db.add_article(url=r["url"], headline=r.get("title") or r["url"], domain=domain_of(r["url"]),
+                                             outlet_name=r.get("site"), published_at=r.get("date"),
+                                             time_is=r.get("date_is") or "search", language=r.get("language"),
+                                             source_id=None, origin="research")
+                self.db.run("INSERT OR IGNORE INTO event_articles (event_id, article_id, role) VALUES (?, ?, 'research')",
+                            (event_id, aid))
+                a = self.db.one("SELECT * FROM articles WHERE id = ?", (aid,))
+                self.progress(len(arts) + out["extra_found"], len(arts) + extra, f"Reading {domain_of(a['url'])} (found by search)")
+                r2 = self.read_article(event_id, a)
+                out["extra_found"] += 1
+                out["read" if r2["status"] == "done" else r2["status"]] += 1
+        except ServiceError as e:
+            out["errors"].append(f"search: {e}")
+        comparison = self.compare(event_id)
+        self.db.run("UPDATE events SET researched_at = ? WHERE id = ?", (now(), event_id))
+        self.record.add("event_researched", "system", event=event_id, **{k: v for k, v in out.items() if k != "errors"},
+                        conflicts=len(comparison.get("conflicts", [])))
+        out["comparison"] = comparison
+        return out
+
+    # -------------------------------------------------- comparing outlets, and the outlier flags
+
+    def compare(self, event_id: int) -> dict:
+        event = self.db.one("SELECT * FROM events WHERE id = ?", (event_id,))
+        rows = self.db.all("SELECT c.*, o.domain FROM claims c JOIN articles a ON a.id = c.article_id JOIN outlets o ON "
+                           "o.id = a.outlet_id WHERE c.event_id = ? ORDER BY c.id", (event_id,))
+        per = defaultdict(list)
+        for r in rows:
+            per[r["domain"]].append(r)
+        if len(per) < 2:
+            result = {"agreed": [], "conflicts": [], "only_one": [], "note": "fewer than two outlets could be read"}
+            method = "none"
+        else:
+            try:
+                reply = self.models.chat("compare", prompts.COMPARE_SYSTEM, prompts.compare_user(event["title"], per),
+                                         max_tokens=2000)
+                result = parse_json_reply(reply["text"])
+                method = reply["model"]
+            except (ServiceError, ValueError) as e:   # no model: the claims stay side by side for a person to compare
+                result = {"agreed": [], "conflicts": [], "only_one": [],
+                          "note": f"Not compared automatically ({e}). Each outlet's claims are listed below to compare by hand."}
+                method = "none"
+            if not isinstance(result, dict):
+                result = {"agreed": [], "conflicts": [], "only_one": [], "note": "The model's answer was not in the expected form."}
+        self.db.run("INSERT OR REPLACE INTO comparisons (event_id, result, method, created_at) VALUES (?, ?, ?, ?)",
+                    (event_id, Store.dumps(result), method, now()))
+        self.db.run("DELETE FROM flags WHERE event_id = ? AND status = 'open'", (event_id,))
+        for c in result.get("conflicts") or []:
+            versions = {v.get("outlet"): v.get("says") for v in c.get("versions") or [] if isinstance(v, dict)}
+            for outlier in c.get("outliers") or []:
+                row = self.db.one("SELECT id FROM outlets WHERE domain = ?", (str(outlier).lower().removeprefix("www."),))
+                if not row:
+                    continue
+                others = "; ".join(f"{o}: {s}" for o, s in versions.items() if o != outlier)
+                self.db.run("INSERT INTO flags (event_id, outlet_id, topic, outlet_says, others_say, created_at) VALUES "
+                            "(?, ?, ?, ?, ?, ?)", (event_id, row["id"], str(c.get("topic") or "")[:300],
+                                                   str(versions.get(outlier) or "")[:600], others[:1500], now()))
+        return result
+
+    # -------------------------------------------------- outlet profiles
+
+    def profiles(self) -> list[dict]:
+        outlets = self.db.all("SELECT * FROM outlets ORDER BY domain")
+        firsts = defaultdict(int)
+        for e in self.db.all("SELECT id FROM events"):
+            arts = self.db.all("SELECT a.outlet_id, a.published_at FROM articles a JOIN event_articles ea ON ea.article_id = a.id "
+                               "WHERE ea.event_id = ? AND a.published_at IS NOT NULL", (e["id"],))
+            dated = [(parse_time(a["published_at"]), a["outlet_id"]) for a in arts if parse_time(a["published_at"])]
+            if dated:
+                firsts[min(dated)[1]] += 1
+        agreed = defaultdict(int)
+        for comp in self.db.all("SELECT result FROM comparisons"):
+            for a in json.loads(comp["result"]).get("agreed") or []:
+                for o in a.get("outlets") or []:
+                    agreed[str(o).lower().removeprefix("www.")] += 1
+        out = []
+        for o in outlets:
+            s = self.db.one(
+                "SELECT COUNT(DISTINCT a.id) AS articles, COUNT(DISTINCT ea.event_id) AS events FROM articles a LEFT JOIN "
+                "event_articles ea ON ea.article_id = a.id WHERE a.outlet_id = ?", (o["id"],))
+                # reads: done, refused by robots.txt, failed
+            reads = {r["status"]: r["n"] for r in self.db.all(
+                "SELECT r.status, COUNT(*) AS n FROM reads r JOIN articles a ON a.id = r.article_id WHERE a.outlet_id = ? "
+                "GROUP BY r.status", (o["id"],))}
+            wires = [r["wire_credit"] for r in self.db.all(
+                "SELECT DISTINCT r.wire_credit FROM reads r JOIN articles a ON a.id = r.article_id WHERE a.outlet_id = ? "
+                "AND r.wire_credit IS NOT NULL", (o["id"],))]
+            flags = self.db.all("SELECT f.*, e.title AS event FROM flags f JOIN events e ON e.id = f.event_id WHERE f.outlet_id = ? "
+                                "ORDER BY f.id DESC", (o["id"],))
+            ground = self.db.one("SELECT COUNT(*) AS n, SUM(grounded) AS g FROM claims c JOIN articles a ON a.id = c.article_id "
+                                 "WHERE a.outlet_id = ?", (o["id"],))
+            open_flags = [f for f in flags if f["status"] != "dismissed"]
+            agree = agreed.get(o["domain"], 0)
+            out.append({**o, **s, "first_to_report": firsts.get(o["id"], 0), "reads": reads, "wire_credits": wires,
+                        "agreed_points": agree, "outlier_points": len(open_flags),
+                        "agreement_rate": round(agree / (agree + len(open_flags)), 2) if agree + len(open_flags) else None,
+                        "claims": ground["n"], "claims_grounded": ground["g"] or 0, "flags": flags[:50]})
+        return out
+
+    # -------------------------------------------------- hand-over to Stage 2
+
+    def handover(self) -> dict:
+        events = []
+        for e in self.db.all("SELECT * FROM events WHERE status = 'open' ORDER BY id"):
+            arts = self.db.all("SELECT a.id, a.url, a.headline, a.published_at, a.time_is, o.domain AS outlet, ea.role FROM articles a "
+                               "JOIN outlets o ON o.id = a.outlet_id JOIN event_articles ea ON ea.article_id = a.id "
+                               "WHERE ea.event_id = ?", (e["id"],))
+            claims = self.db.all("SELECT c.kind, c.text, c.number, c.who, c.quote, c.grounded, o.domain AS outlet, a.url FROM claims c "
+                                 "JOIN articles a ON a.id = c.article_id JOIN outlets o ON o.id = a.outlet_id WHERE c.event_id = ?",
+                                 (e["id"],))
+            comp = self.db.one("SELECT result, method FROM comparisons WHERE event_id = ?", (e["id"],))
+            events.append({"id": e["id"], "title": e["title"], "articles": arts, "claims": claims,
+                           "comparison": json.loads(comp["result"]) if comp else None,
+                           "compared_by": comp["method"] if comp else None})
+        profiles = [{k: p[k] for k in ("domain", "name", "owner_group", "articles", "events", "first_to_report",
+                                       "agreed_points", "outlier_points", "agreement_rate", "wire_credits")}
+                    for p in self.profiles()]
+        doc = handover_doc("stage1", "events", {"events": events, "outlets": profiles,
+                                                "note": "Facts, short quotes and links only: no article text is passed on."})
+        self.sb.write_json("outbox/handover.json", doc)
+        self.record.add("handover_written", "system", events=len(events))
+        return {"events": len(events), "file": "outbox/handover.json"}

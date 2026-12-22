@@ -1,0 +1,139 @@
+"""Clients a stage uses: Clavis's local service (search, read, browse) and the host's model gateway.
+
+Both go through the stage's Sandbox, so they only work if the stage's list allows them.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import sys
+from pathlib import Path
+
+from .sandbox import Sandbox
+
+
+class ServiceError(RuntimeError):
+    pass
+
+
+def clavis_service_file() -> Path:
+    """Where Clavis writes its service address and key (beside its storage folder)."""
+    home = Path.home()
+    if os.environ.get("OTHELLO_CLAVIS_SERVICE"):
+        return Path(os.environ["OTHELLO_CLAVIS_SERVICE"])
+    if sys.platform.startswith("win"):
+        base = Path(os.environ.get("LOCALAPPDATA") or home / "AppData" / "Local")
+    elif sys.platform == "darwin":
+        base = home / "Library" / "Application Support"
+    else:
+        base = Path(os.environ.get("XDG_DATA_HOME") or home / ".local" / "share")
+    return base / "Clavis" / "service.json"
+
+
+class Clavis:
+    def __init__(self, sandbox: Sandbox, info: dict | None = None):
+        self.sb = sandbox
+        self.info = info
+
+    def _info(self) -> dict:
+        if self.info is None:
+            try:
+                self.info = json.loads(clavis_service_file().read_text())
+            except (OSError, ValueError):
+                raise ServiceError("Clavis is not open. Open Clavis (with its research service) so Othello can browse "
+                                   "through it.")
+        return self.info
+
+    def _call(self, path: str, body: dict | None = None, timeout: float = 60.0) -> dict:
+        info = self._info()
+        url = info["url"].rstrip("/") + path
+        data = json.dumps(body).encode() if body is not None else None
+        try:
+            status, _h, raw = self.sb.fetch(url, data=data, method="POST" if body is not None else "GET", timeout=timeout,
+                                            headers={"X-Clavis-Key": info["key"], "Content-Type": "application/json"})
+        except OSError as e:
+            self.info = None
+            raise ServiceError(f"Clavis did not answer ({e}). Is it open?")
+        try:
+            out = json.loads(raw or b"{}")
+        except ValueError:
+            raise ServiceError("Clavis sent something Othello could not read")
+        if status == 422:
+            out["refused"] = out.get("refused") or "refused"
+            return out
+        if status >= 400:
+            raise ServiceError(out.get("error") or f"Clavis answered HTTP {status}")
+        return out
+
+    def status(self) -> dict:
+        return self._call("/v1/status")
+
+    def search(self, q: str, sources: list[str] | None = None, n: int = 10) -> dict:
+        return self._call("/v1/search", {"q": q, "sources": sources, "max": n}, timeout=120)
+
+    def read(self, url: str) -> dict:
+        return self._call("/v1/read", {"url": url}, timeout=90)
+
+    def browse(self, url: str, capture: dict | None = None) -> dict:
+        return self._call("/v1/browse", {"url": url, "capture": capture})
+
+
+class Models:
+    """Ask the host's model gateway. The stage never holds API keys; it names a task and the host's profile picks the model."""
+
+    def __init__(self, sandbox: Sandbox, url: str, token: str):
+        self.sb, self.url, self.token = sandbox, url.rstrip("/"), token
+
+    def chat(self, task: str, system: str, user: str, *, json_mode: bool = True, max_tokens: int = 1500,
+             temperature: float = 0.1, images: list[str] | None = None) -> dict:
+        body = {"task": task, "system": system, "user": user, "json": json_mode, "max_tokens": max_tokens,
+                "temperature": temperature, "images": images or []}
+        status, _h, raw = self.sb.fetch(self.url + "/api/models/chat", data=json.dumps(body).encode(), method="POST",
+                                        headers={"X-Token": self.token, "Content-Type": "application/json"}, timeout=900)
+        out = json.loads(raw or b"{}")
+        if status >= 400:
+            raise ServiceError(out.get("error") or f"the model gateway answered HTTP {status}")
+        return out
+
+    def embed(self, texts: list[str]) -> list[list[float]]:
+        status, _h, raw = self.sb.fetch(self.url + "/api/models/embed", data=json.dumps({"texts": texts}).encode(),
+                                        method="POST", headers={"X-Token": self.token, "Content-Type": "application/json"},
+                                        timeout=600)
+        out = json.loads(raw or b"{}")
+        if status >= 400:
+            raise ServiceError(out.get("error") or f"the model gateway answered HTTP {status}")
+        return out["vectors"]
+
+
+def parse_json_reply(text: str):
+    """The JSON object or list in a model's reply, even with thinking, fences or chatter around it."""
+    import re
+    text = re.sub(r"<think>.*?</think>", "", text or "", flags=re.S).strip()
+    text = re.sub(r"^```(?:json)?\s*|\s*```$", "", text.strip())
+    for opener, closer in (("{", "}"), ("[", "]")):
+        start = text.find(opener)
+        while start != -1:
+            depth, in_str, esc = 0, False, False
+            for i in range(start, len(text)):
+                ch = text[i]
+                if in_str:
+                    esc = (ch == "\\" and not esc)
+                    if ch == '"' and not esc:
+                        in_str = False
+                    elif ch != "\\":
+                        esc = False
+                    continue
+                if ch == '"':
+                    in_str = True
+                elif ch == opener:
+                    depth += 1
+                elif ch == closer:
+                    depth -= 1
+                    if depth == 0:
+                        try:
+                            return json.loads(text[start:i + 1])
+                        except ValueError:
+                            break
+            start = text.find(opener, start + 1)
+    raise ValueError("the model's reply held no JSON")
