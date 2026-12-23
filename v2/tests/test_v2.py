@@ -8,6 +8,7 @@ import json
 import os
 import re
 import socket
+import subprocess
 import sys
 import threading
 import time
@@ -601,3 +602,30 @@ def test_gdelt_files_follow_the_choice_in_settings(tmp_path):
     assert gdelt_files_setting({"OTHELLO_GDELT_HOURS": "soon"})["backfill_hours"] == 12.0
     with pytest.raises(ValueError):
         save_gdelt_choice(tmp_path, "everything")
+
+
+def test_the_packaged_app_starts_each_stage_with_its_own_program(monkeypatch):
+    from v2.host import stage_command
+    assert stage_command("v2.stage1.helper")[1:] == ["-m", "v2.stage1.helper"]
+    monkeypatch.setattr(sys, "frozen", True, raising=False)
+    assert stage_command("v2.stage2.helper") == [sys.executable, "--stage", "v2.stage2.helper"]
+    entry = ROOT / "packaging" / "othello_v2_app.py"
+    bad = subprocess.run([sys.executable, str(entry), "--stage", "os"], capture_output=True, text=True, timeout=60)
+    assert bad.returncode != 0 and "unknown stage" in bad.stderr          # only Othello's own stages can be started
+
+
+def test_the_packaging_recipe_carries_the_pages_and_clavis():
+    import re as _re
+    spec = (ROOT / "packaging" / "othello_v2.spec").read_text()
+    for part in ("v2/shell", "v2/common/page", "v2/stage1/page", "v2/stage2/page"):
+        assert f'"{part}"' in spec and (ROOT / part).is_dir()
+    for f in ("service.py", "research.py"):
+        assert (ROOT / "vendor" / "clavis-othello" / "platforms" / "desktop" / f).is_file()
+    assert '"clavis-othello/platforms/desktop"' in spec           # where v2/clavis.py looks in a packaged app
+    from v2 import RELEASE, __version__
+    assert _re.fullmatch(r"\d+\.\d+\.\d+", __version__) and _re.fullmatch(r"[a-z]+\.\d+", RELEASE)
+    flow = (ROOT / ".github" / "workflows" / "build-v2.yml").read_text()
+    assert flow.count("submodules: true") == 2 and "--prerelease" in flow   # Clavis is checked out; v1 stays latest
+    v1_id = _re.search(r"AppId=(\S+)", (ROOT / "packaging" / "windows" / "othello.iss").read_text()).group(1)
+    v2_id = _re.search(r"AppId=(\S+)", (ROOT / "packaging" / "windows" / "othello-v2.iss").read_text()).group(1)
+    assert v1_id != v2_id                                           # installing v2 never replaces v1

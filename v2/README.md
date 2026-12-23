@@ -3,7 +3,9 @@
 Othello v2 is a rebuild with an HTML base. Each pipeline stage runs in its own sandbox. This first part contains
 Stage 1 (news and research) and Stage 2 (reading and reactions). Stages 3 onwards from v1 are not yet rebuilt.
 
-Start it from the repository folder:
+To try it, download the test build for your computer from the repository's Releases page (a pre-release named
+"Othello v2 … (test build)"); see "The installable app" below. To start it from the repository folder instead
+(after `git submodule update --init`, which fetches Clavis):
 
 ```bash
 python -m v2.host
@@ -160,6 +162,36 @@ split, extract with a model, merge). What was deliberately **not** taken: its `f
 that overrides robots.txt; its prompt line telling the model to ignore text that asks it not to extract; and its
 anti-bot browser services. Othello's model sees only the text Clavis was allowed to read.
 
+## The installable app
+
+`packaging/build_v2.py` builds "Othello v2" for the computer it runs on, with PyInstaller and the recipe
+`packaging/othello_v2.spec`. The workflow `.github/workflows/build-v2.yml` runs it on GitHub's machines for a Mac
+with an Apple chip, an Intel Mac and Windows, whenever this branch changes, and publishes the downloads as a
+**pre-release**, so Othello v1 stays the latest release. A new test build is published when `RELEASE` in
+`v2/__init__.py` is raised (for example from `test.1` to `test.2`).
+
+* **Clavis is inside the app.** Its service and research files go in at `clavis-othello/`, where `v2/clavis.py`
+  looks first in a packaged app, with its copyright notice. The modules its service imports are read from its
+  source by the recipe, so none is left out.
+* **Each stage is still its own program.** A packaged app has no Python to run `python -m v2.stage1.helper`, so the
+  app's own program runs one stage when started with `--stage v2.stage1.helper`
+  (`packaging/othello_v2_app.py`); only Othello's two stages can be started this way.
+* **The built-in engine** (llama.cpp's llama-server, the same pinned build as v1) is put inside the app after
+  PyInstaller. AI models are not inside the app: Settings downloads them once, and models already downloaded by
+  Othello v1 are used as they are.
+* **Before each download is made, the build runs the app's self-test** (`--selftest`): its pages, both stages
+  started in their own processes by the app's own program, the built-in Clavis (its service and its GDELT file
+  reader) and the engine answering a question with a tiny model. On Windows the installed copy is tested too. The
+  reports are published beside the downloads.
+* It is a separate program from v1 (its own name, installer id and Mac bundle id), so installing one never replaces
+  the other.
+
+A Linux build made on the cloud computer used to build Othello (23 December 2026) passed the self-test: both stages
+started from the app's own program, Clavis answered as service 4, and the engine answered "Paris." with the tiny
+model. Started without a window, that app's Clavis downloaded GDELT's two newest English files (2,005 articles
+from 409 outlets). GDELT's newest files in other languages were not online yet; it publishes them later, and the
+12-hour back-fill of a first start reaches older ones. The Mac and Windows builds run only on GitHub's machines.
+
 ## The feed error
 
 The message `error: Could not read the feed: <unknown>:10:65835: not well-formed (invalid token)` comes from Python's
@@ -179,7 +211,7 @@ instead.
 python -m pytest v2/tests
 ```
 
-Eighteen tests run. One test covers the whole path: real helper programs, the real Clavis service, three stand-in
+Twenty tests run. One test covers the whole path: real helper programs, the real Clavis service, three stand-in
 news sites and a stand-in model. It goes from collection to the Stage 2 brief and checks the keys, the hand-over files
 and that no article text is stored. Others check that research adds other outlets found by the news search (one per
 outlet, inside the event's dates) and that the host starts Clavis itself and removes its key file when it stops.

@@ -26,3 +26,5 @@ playwright-report/
 
 # App builds
 out/
+dist-v2/
+out-v2/

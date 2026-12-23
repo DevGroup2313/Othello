@@ -343,7 +343,7 @@ class Host:
         elif self.clavis_service and os.environ.get("OTHELLO_CLAVIS_SERVICE"):
             env["OTHELLO_CLAVIS_SERVICE"] = os.environ["OTHELLO_CLAVIS_SERVICE"]
         env["OTHELLO_STAGE_TOKEN"], env["OTHELLO_GATEWAY_TOKEN"] = token, gw_token
-        cmd = [sys.executable, "-m", st["module"], "--dir", str(folder), "--port", "0",
+        cmd = stage_command(st["module"]) + ["--dir", str(folder), "--port", "0",
                "--gateway", f"http://127.0.0.1:{self.gw.port}",
                "--allow", ",".join(allow), "--shell-origin", f"http://127.0.0.1:{self.shell.port}"]
         log = open(folder / "helper.log", "ab")
@@ -403,13 +403,27 @@ class Host:
             self.clavis.stop()
 
 
+def stage_command(module: str) -> list[str]:
+    """How a stage's helper is started: with Python's -m from the source, or by the packaged app's own program,
+    which runs one stage when given --stage (packaging/othello_v2_app.py)."""
+    if getattr(sys, "frozen", False):
+        return [sys.executable, "--stage", module]
+    return [sys.executable, "-m", module]
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="othello-v2")
     parser.add_argument("--data-dir", default=os.environ.get("OTHELLO_DATA_DIR") or str(Path.home() / "OthelloData" / "v2"))
     parser.add_argument("--port", type=int, default=0)
     parser.add_argument("--browser", action="store_true", help="open in the browser instead of Othello's own window")
     parser.add_argument("--no-window", action="store_true", help="serve only (for tests)")
+    parser.add_argument("--selftest", action="store_true", help="check the app without opening a window")
+    parser.add_argument("--engine-chat", nargs="+", help="selftest: a small chat model (and its projector) to run")
+    parser.add_argument("--report", help="selftest: also write the report to this file")
     args = parser.parse_args(argv)
+    if args.selftest:
+        from v2.selftest import selftest
+        return selftest(args.engine_chat, args.report)
     host = Host(Path(args.data_dir))
     url = host.start(args.port)
     print(f"Othello v2 is at {url}", flush=True)
