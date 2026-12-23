@@ -167,7 +167,7 @@ anti-bot browser services. Othello's model sees only the text Clavis was allowed
 `packaging/build_v2.py` builds "Othello v2" for the computer it runs on, with PyInstaller and the recipe
 `packaging/othello_v2.spec`. The workflow `.github/workflows/build-v2.yml` runs it on GitHub's machines for a Mac
 with an Apple chip, an Intel Mac and Windows, whenever this branch changes, and publishes the downloads as a
-**pre-release**, so Othello v1 stays the latest release. A new test build is published when `RELEASE` in
+**pre-release** (a test build, as Othello v1's releases are), under its own tag. A new test build is published when `RELEASE` in
 `v2/__init__.py` is raised (for example from `test.1` to `test.2`).
 
 * **Clavis is inside the app.** Its service and research files go in at `clavis-othello/`, where `v2/clavis.py`

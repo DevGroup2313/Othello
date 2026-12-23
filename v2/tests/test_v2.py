@@ -625,7 +625,7 @@ def test_the_packaging_recipe_carries_the_pages_and_clavis():
     from v2 import RELEASE, __version__
     assert _re.fullmatch(r"\d+\.\d+\.\d+", __version__) and _re.fullmatch(r"[a-z]+\.\d+", RELEASE)
     flow = (ROOT / ".github" / "workflows" / "build-v2.yml").read_text()
-    assert flow.count("submodules: true") == 2 and "--prerelease" in flow   # Clavis is checked out; v1 stays latest
+    assert flow.count("submodules: true") == 2 and "--prerelease" in flow   # Clavis is checked out; a test build
     v1_id = _re.search(r"AppId=(\S+)", (ROOT / "packaging" / "windows" / "othello.iss").read_text()).group(1)
     v2_id = _re.search(r"AppId=(\S+)", (ROOT / "packaging" / "windows" / "othello-v2.iss").read_text()).group(1)
     assert v1_id != v2_id                                           # installing v2 never replaces v1

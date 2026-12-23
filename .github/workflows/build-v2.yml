@@ -1,8 +1,8 @@
 # Builds the Othello v2 apps, with Clavis built in, on GitHub's machines: a Mac with an Apple chip, an Intel Mac and
 # Windows. Each build runs the app's own self-test (its pages, both stages started in their own processes, the
 # built-in Clavis, and the engine answering with a tiny model; on Windows also the installed copy).
-# Then the downloads are published as a pre-release (a test build), once per name in v2/__init__.py, so that
-# Othello v1 stays the latest release.
+# Then the downloads are published as a pre-release (a test build, as Othello v1's are), once per name in
+# v2/__init__.py. Changes to .md files alone start no build.
 
 name: Build the Othello v2 apps
 
@@ -10,7 +10,7 @@ on:
   push:
     branches: ['claude/othello-v2']
     paths: ['v2/**', 'othello/**', 'packaging/**', 'vendor/**', '.gitmodules', 'requirements.txt',
-            '.github/workflows/build-v2.yml']
+            '.github/workflows/build-v2.yml', '!**.md']
   workflow_dispatch:
 
 permissions:
