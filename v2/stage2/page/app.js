@@ -1,63 +1,188 @@
 "use strict";
-const view = document.getElementById("view"), jobEl = document.getElementById("job");
-let tab = null, lastJob = null;
+// Stage 2's page: a list of Stage 1's events; choosing one opens its workspace, with four steps above.
+const view = document.getElementById("view"), jobEl = document.getElementById("job"), stepsEl = document.getElementById("steps");
+let tab = null, S = null, D = null, timer = null, seenJob, stepsSig = null;
+const wordsFor = {};   // search words a person edited, kept while the page redraws
+let chosen = null;
+try { chosen = Number(localStorage.getItem("event:" + location.port)) || null; } catch (e) { /* private window */ }
 const T = tabs(document.getElementById("tabs"), [["events", "Events"], ["record", "Record"]], id => { tab = id; draw(); });
+const SITE = { x: "X", tiktok: "TikTok" };
+const current = () => D && chosen ? D.events.find(e => e.id === chosen) || null : null;
+
+function choose(id) {
+  chosen = id;
+  try { id ? localStorage.setItem("event:" + location.port, id) : localStorage.removeItem("event:" + location.port); } catch (e) { /* ignore */ }
+  window.scrollTo(0, 0);
+  tab === "events" ? draw() : T.pick("events");
+}
 
 async function draw() {
-  try { await ({ events, record }[tab])(); } catch (e) { fill(view, h("div", { class: "status bad" }, e.message)); }
+  try {
+    D = await api("/api/events");
+    if (chosen && !current()) chosen = null;
+    drawSteps();
+    if (tab === "record") return await record();
+    const e = current();
+    e ? workspace(e) : list();
+  } catch (e) { fill(view, h("div", { class: "status bad" }, e.message)); }
 }
 
+async function run(path, body) {
+  try { await api(path, body); } catch (e) { return say(jobEl, e.message, true); }
+  poll();
+}
+
+// checks every second while work runs, and every 5 seconds otherwise; the view is redrawn when work starts or ends
 async function poll() {
-  const s = await api("/api/state");
-  const j = s.jobs.current;
-  if (j) { say(jobEl, `${j.name}: ${j.message}`); setTimeout(poll, 1000); }
-  else if (s.jobs.last && JSON.stringify(s.jobs.last) !== JSON.stringify(lastJob)) {
-    lastJob = s.jobs.last;
-    say(jobEl, s.jobs.last.status === "done" ? `${s.jobs.last.name}: finished.` + ((s.jobs.last.result || {}).errors || []).map(e => " " + e).join("") : `${s.jobs.last.name} failed: ${s.jobs.last.error}`, s.jobs.last.status !== "done");
-    draw();
+  clearTimeout(timer);
+  try { S = await api("/api/state"); } catch (e) { say(jobEl, e.message, true); timer = setTimeout(poll, 5000); return; }
+  const j = S.jobs.current, key = j ? j.name + j.started : null;
+  if (j) {
+    const bar = h("div", { class: "bar" }, h("div"));
+    fill(jobEl, h("div", {}, `${j.name}: ${j.message}`), bar);
+    bar.firstChild.style.width = (j.total ? Math.round(100 * j.done / j.total) : 0) + "%";
+    jobEl.className = "status";
+  } else if (seenJob && S.jobs.last) {
+    const r = S.jobs.last;
+    say(jobEl, r.status === "done" ? `${r.name}: finished.` + ((r.result || {}).errors || []).map(x => " " + x).join("") : `${r.name} failed: ${r.error}`, r.status !== "done");
   }
-  return s;
+  const changed = seenJob !== undefined && key !== seenJob;
+  seenJob = key;
+  if (changed && tab) draw(); else drawSteps();
+  timer = setTimeout(poll, j ? 1000 : 5000);
 }
 
-async function run(path, body) { try { await api(path, body); poll(); } catch (e) { say(jobEl, e.message, true); } }
-
-async function events() {
-  const s = await poll();
-  const data = await api("/api/events");
-  const head = h("div", { class: "panel" },
-    h("div", {}, h("strong", {}, "Clavis: "), s.clavis.ok ? h("span", { class: s.clavis.browse ? "chip ok" : "chip" }, s.clavis.browse ? "built in, research window ready"
-      : "built in; the research window opens only in Othello's own window (not when Othello runs in a web browser)")
-      : h("span", { class: "chip bad" }, s.clavis.error)),
-    h("div", { class: "small soft" }, s.inbox.missing ? "No events from Stage 1 yet. In Stage 1, use step 4, “Send to Stage 2”." : `${s.inbox.events} events from Stage 1, sent ${when(s.inbox.made_at)}.`),
-    h("div", { class: "row" }, h("button", { onclick: async () => { const r = await api("/api/handover", {}); say(jobEl, `Hand-over written for ${r.events} events.`); } }, "Write Stage 2's hand-over")));
-  const unfiled = data.unfiled.length ? h("div", { class: "panel" }, h("h3", {}, "Saved posts not linked to an event"),
-    data.unfiled.map(c => captureRow(c, data.events))) : null;
-  fill(view, head, unfiled, data.events.map(e => eventCard(e, data.events)));
+// ---------------------------------------------------------------- guided steps, for the event chosen
+function drawSteps() {
+  if (!D || !S) return;
+  const e = current(), j = S.jobs.current;
+  const caps = e ? e.captures : [], n = caps.length, read = caps.filter(c => c.reading).length;
+  const bySite = {};
+  for (const c of caps) bySite[c.platform] = (bySite[c.platform] || 0) + 1;
+  const b = e && e.brief, stale = b && n !== b.captures_then;
+  let next = null;
+  if (!e) next = D.events.length ? 1 : null;
+  else if (!n) next = 2;
+  else if (read < n) next = 3;
+  else if (!b || stale) next = 4;
+  const steps = [
+    { n: 1, title: "Choose an event", done: !!e,
+      what: e ? e.title : D.events.length ? `${plural(D.events.length, "event")} from Stage 1. Pick one below.` : "No events from Stage 1 yet. In Stage 1, use step 4, “Send to Stage 2”.",
+      buttons: e ? [["All events", () => choose(null), true]] : [] },
+    { n: 2, title: "Search and save posts", done: n > 0, words: !!e,
+      what: !e ? "Choose an event first." : n ? `${plural(n, "post")} saved (` + Object.entries(bySite).map(([k, v]) => `${v} from ${SITE[k] || k}`).join(", ") + ")."
+        : "No posts saved yet. Search words:",
+      buttons: e ? [["Search on X", () => browse(e.id, "x")], ["Search on TikTok", () => browse(e.id, "tiktok")]] : [], off: !e },
+    { n: 3, title: "Read the saved posts", done: n > 0 && read === n,
+      what: !e ? "Choose an event first." : !n ? "Save posts first." : `${read} of ${plural(n, "post")} read.`,
+      buttons: [["Read the saved posts", () => run("/api/read", { event_id: e.id })]], off: !e || !n || read === n },
+    { n: 4, title: "Write the brief", done: !!b && !stale,
+      what: !e ? "Choose an event first." : b ? `Written ${short(b.made_at)} from ${plural(b.captures_then, "post")}${stale ? "; saved posts have changed since" : ""}.`
+        : n ? "Not written yet." : "Save posts first.",
+      buttons: [[b ? "Write it again" : "Write the brief", () => run("/api/brief", { event_id: e.id })]], off: !e || !n },
+  ];
+  // redraw only when something changed, so search words being typed are not lost
+  const sig = JSON.stringify([steps.map(x => [x.what, x.done, x.off, x.buttons.map(y => y[0])]), next, j && [j.step, j.name], e && e.id]);
+  if (sig === stepsSig) return;
+  stepsSig = sig;
+  fill(stepsEl, steps.map(x => {
+    const running = j && j.step === x.n && j.event_id === chosen;
+    return h("li", { class: "step" + (running ? " running" : x.n === next ? " next" : x.done ? " done" : "") },
+      h("div", { class: "head" }, h("span", { class: "num" }, x.done && !running && x.n !== next ? "✓" : String(x.n)), x.title),
+      running ? h("div", { class: "tag" }, "Running now") : x.n === next ? h("div", { class: "tag" }, "Next step") : null,
+      h("div", { class: "what" }, x.what),
+      x.words ? wordsInput(e) : null,
+      x.buttons.length ? h("div", { class: "row" }, x.buttons.map(([label, fn, always]) => h("button", {
+        class: x.n === next ? "primary" : null, disabled: (x.off && !always) || (j && !always) ? true : null,
+        title: j && !always ? `Wait for “${j.name}” to finish` : null, onclick: fn }, label))) : null);
+  }));
 }
 
-function eventCard(e, all) {
-  const words = h("input", { class: "grow", value: e.search_words });
-  const disputes = new Set();
-  return h("div", { class: "panel" },
-    h("h2", {}, e.title),
-    h("div", { class: "small soft" }, `${e.claims.length} claims from ${new Set(e.claims.map(c => c.outlet)).size} outlets in Stage 1` +
-      (e.comparison && (e.comparison.conflicts || []).length ? ` · ${e.comparison.conflicts.length} conflicting accounts` : "")),
-    h("div", { class: "row" }, h("span", { class: "small" }, "Search words:"), words,
-      h("button", { class: "primary", onclick: () => browse(e.id, "x", words.value) }, "Search on X in Clavis"),
-      h("button", { class: "primary", onclick: () => browse(e.id, "tiktok", words.value) }, "Search on TikTok in Clavis")),
-    h("div", { class: "small soft" }, "Sign in with your own account in the window if you wish. Select the words you want to keep (a caption, a comment, a transcript line), then press Save in the panel. You choose every post."),
-    h("h3", {}, `Saved posts (${e.captures.length})`),
-    e.captures.map(c => captureRow(c, all)),
+function wordsInput(e) {
+  const input = h("input", { class: "wide", "aria-label": "Search words", value: wordsFor[e.id] ?? e.search_words });
+  input.addEventListener("input", () => { wordsFor[e.id] = input.value; });
+  input.addEventListener("keydown", ev => { if (ev.key === "Enter") browse(e.id, "x"); });
+  return input;
+}
+
+async function browse(eventId, site) {
+  const e = D.events.find(x => x.id === eventId);
+  const words = wordsFor[eventId] ?? e.search_words;
+  try {
+    await api("/api/browse", { event_id: eventId, site, words });
+    say(jobEl, `Clavis opened ${SITE[site]}'s search in its research window. Posts you save there appear below.`);
+  } catch (err) { say(jobEl, err.message, true); }
+}
+
+// ---------------------------------------------------------------- the list of events
+function clavisNote() {
+  if (!S) return null;
+  if (!S.clavis.ok) return h("div", { class: "status bad" }, "Clavis is not reachable: " + (S.clavis.error || ""));
+  if (!S.clavis.browse) return h("div", { class: "status" }, "Clavis's research window opens only in Othello's own window, not when Othello runs in a web browser. You can still add posts by hand.");
+  return null;
+}
+
+function countBadge(e, small) {
+  return h("div", { class: "count" + (small ? " small" : ""), title: "Different outlets that published this story (from Stage 1)" },
+    h("strong", {}, e.outlet_count), h("span", {}, e.outlet_count === 1 ? "outlet" : "outlets"));
+}
+
+function list() {
+  if (!D.events.length) return fill(view, clavisNote(), h("p", { class: "soft" }, "No events from Stage 1 yet. In Stage 1, use step 4, “Send to Stage 2”."), unfiled());
+  fill(view, clavisNote(),
+    h("p", { class: "small soft" }, `${plural(D.events.length, "event")} from Stage 1, sent ${short(S && S.inbox.made_at, true)}. Newest first, by each story's latest report.`),
+    h("table", { class: "pick" }, h("tr", {}, h("th", {}, "Outlets"), h("th", {}, "Event"), h("th", {}, "Saved posts"), h("th", {}, "Brief"), h("th")),
+      D.events.map(e => {
+        const n = e.captures.length;
+        return h("tr", { onclick: () => choose(e.id) },
+          h("td", { class: "fit" }, countBadge(e, true)),
+          h("td", {}, h("strong", {}, e.title),
+            h("div", { class: "small soft" }, (e.outlets || []).map(outletName).join(" · "), e.last_seen ? ` · latest ${short(e.last_seen, true)}` : "")),
+          h("td", { class: "small nowrap" }, n ? plural(n, "post") : "none yet"),
+          h("td", { class: "small nowrap" }, e.brief ? "written " + short(e.brief.made_at) : "not yet"),
+          h("td", { class: "fit" }, h("button", { onclick: ev => { ev.stopPropagation(); choose(e.id); } }, "Open")));
+      })),
+    unfiled(),
+    h("p", { class: "small soft" }, "Stage 2's hand-over is for Stage 3, which is not rebuilt yet. ",
+      h("button", { class: "small", onclick: async () => { try { const r = await api("/api/handover", {}); say(jobEl, `Hand-over written for ${plural(r.events, "event")}.`); } catch (err) { say(jobEl, err.message, true); } } }, "Write it now")));
+}
+
+function unfiled() {
+  return D.unfiled.length ? h("div", { class: "panel" }, h("h3", {}, "Saved posts not linked to an event"),
+    D.unfiled.map(c => captureRow(c, D.events))) : null;
+}
+
+// ---------------------------------------------------------------- one event's workspace
+function workspace(e) {
+  const n = e.captures.length;
+  fill(view,
+    h("button", { class: "link", onclick: () => choose(null) }, "← All events"),
+    h("div", { class: "panel" }, h("div", { class: "event-head" }, countBadge(e),
+      h("div", { class: "grow" }, h("h2", {}, e.title),
+        h("div", {}, (e.outlets || []).map(o => h("span", { class: "chip", title: o.domain }, outletName(o)))),
+        h("div", { class: "small soft" }, e.first_seen && e.last_seen && e.first_seen !== e.last_seen
+          ? `First reported ${short(e.first_seen, true)}, latest ${short(e.last_seen, true)}` : e.first_seen ? `Reported ${short(e.first_seen, true)}` : ""),
+        newsLine(e)))),
+    clavisNote(),
+    h("h2", {}, `Saved posts (${n})`),
+    n ? e.captures.map(c => captureRow(c, D.events))
+      : h("p", { class: "small soft" }, "None yet. Use step 2 above: Clavis opens the site's own search. Sign in with your own account if you wish, select the words you want to keep, and press Save in Clavis's panel. You choose every post."),
     addByHand(e),
-    h("div", { class: "row" },
-      h("button", { disabled: !e.captures.length || null, onclick: () => run("/api/read", { event_id: e.id }) }, "Read the saved posts"),
-      h("button", { class: "primary", disabled: !e.captures.length || null, onclick: () => run("/api/brief", { event_id: e.id }) }, "Write the social listening brief")),
     e.brief ? brief(e.brief) : null);
 }
 
-async function browse(eventId, site, words) {
-  try { await api("/api/browse", { event_id: eventId, site, words }); say(jobEl, "Clavis opened its research window. Saved posts appear here."); poll(); }
-  catch (e) { say(jobEl, e.message, true); }
+// what Stage 1 found in the news, so posts can be compared with it
+function newsLine(e) {
+  const claims = e.claims || [], comp = e.comparison;
+  if (!claims.length) return h("div", { class: "small" }, "Not researched in Stage 1 yet, so the posts cannot be compared with news claims. Research it in Stage 1, then send the events again.");
+  const outlets = new Set(claims.map(c => c.outlet)).size;
+  const conflicts = comp ? (comp.conflicts || []) : [], agreed = comp ? (comp.agreed || []) : [];
+  return h("details", { class: "small" }, h("summary", {}, `In the news: ${plural(claims.length, "claim")} from ${plural(outlets, "outlet")}`
+      + (comp ? `; ${agreed.length} reported the same way, ${plural(conflicts.length, "conflicting account")}` : "")),
+    agreed.length ? h("div", {}, h("h3", {}, "Reported the same way"), agreed.map(x => h("div", { class: "agree" }, x.claim))) : null,
+    conflicts.length ? h("div", {}, h("h3", {}, "Conflicting accounts"), conflicts.map(x => h("div", { class: "conflict" }, h("strong", {}, x.topic),
+      (x.versions || []).map(v => h("div", {}, `${v.outlet}: ${v.says}`))))) : null,
+    !comp ? h("ul", {}, claims.slice(0, 20).map(c => h("li", {}, h("span", { class: "chip" }, c.outlet), c.text))) : null);
 }
 
 function captureRow(c, all) {
@@ -65,8 +190,8 @@ function captureRow(c, all) {
   const mover = c.event_id === null ? h("select", { onchange: async ev => { await api("/api/captures/move", { id: c.id, event_id: Number(ev.target.value) }); draw(); } },
     h("option", {}, "Link to an event…"), all.map(e => h("option", { value: e.id }, e.title.slice(0, 70)))) : null;
   return h("div", { class: "version" },
-    h("div", { class: "row small" }, h("span", { class: "chip" }, c.platform), h("strong", {}, c.handle || "author unknown"), link(c.url, "open the post"),
-      h("span", { class: "soft" }, "saved by " + c.by + " · " + when(c.saved_at)), h("span", { class: "grow" }), mover,
+    h("div", { class: "row small" }, h("span", { class: "chip" }, SITE[c.platform] || c.platform), h("strong", {}, c.handle || "author unknown"), link(c.url, "open the post"),
+      h("span", { class: "soft" }, "saved by " + c.by + " · " + short(c.saved_at)), h("span", { class: "grow" }), mover,
       h("button", { onclick: async () => { await api("/api/captures/remove", { id: c.id }); draw(); } }, "Remove")),
     c.selected ? h("blockquote", {}, c.selected.length > 600 ? c.selected.slice(0, 600) + "…" : c.selected) : h("div", { class: "small soft" }, c.title || ""),
     c.note ? h("div", { class: "small" }, "Your note: " + c.note) : null,
@@ -74,7 +199,7 @@ function captureRow(c, all) {
     r ? h("div", { class: "small" }, h("span", { class: "chip" }, r.stance), h("span", { class: "chip" }, r.sentiment), h("span", { class: "chip" }, r.perspective),
       r.firsthand ? h("span", { class: "chip ok" }, "says they saw it") : null,
       (r.links_to_news || []).map(l => h("div", {}, `${l.relation} the news claim: “${l.news}” (${l.outlet})`)),
-      r.new_information ? h("div", {}, "New: " + r.new_information) : null) : null);
+      r.new_information ? h("div", {}, "New: " + r.new_information) : null) : h("div", { class: "small soft" }, "Not read yet."));
 }
 
 function addByHand(e) {
@@ -97,27 +222,27 @@ function postRefs(nums, posts) {
   return (nums || []).map(n => { const p = posts[n - 1]; return p ? h("span", { class: "chip" }, link(p.url, `[${n}] ${p.author}`)) : null; });
 }
 
+// ---------------------------------------------------------------- the brief: the summary open, every other section folded
 function brief(b) {
-  const P = b.posts;
+  const P = b.posts, s = b.summary;
+  const fold = (title, items, ...kids) => (items || []).length ? h("details", {}, h("summary", {}, `${title} (${items.length})`), ...kids) : null;
+  const volume = Object.entries(s.volume).filter(([k]) => k !== "saved_posts").map(([k, v]) => `${SITE[k] || k}: ${v}`);
   return h("div", { class: "panel" }, h("h2", {}, "Social listening brief"),
-    h("h3", {}, "Summary"), h("p", {}, b.summary.main_takeaway || ""),
-    h("div", { class: "small" }, `Saved posts: ${b.summary.volume.saved_posts} · ` + Object.entries(b.summary.volume).filter(([k]) => k !== "saved_posts").map(([k, v]) => `${k}: ${v}`).join(", ")
-      + (b.summary.confidence ? " · Confidence: " + b.summary.confidence : "")),
-    (b.summary.sentiment_by_community || []).map(x => h("div", { class: "small" }, `${x.community}: ${x.sentiment} `, postRefs(x.posts, P))),
-    h("h3", {}, "Themes"), h("table", {}, h("tr", {}, h("th", {}, "Theme"), h("th", {}, "What people say"), h("th", {}, "Evidence")),
-      (b.themes || []).map(t => h("tr", {}, h("td", {}, t.theme), h("td", {}, t.what_people_say), h("td", {}, postRefs(t.posts, P))))),
-    (b.perspectives || []).length ? h("h3", {}, "Different perspectives") : null, (b.perspectives || []).map(p => h("div", { class: "version" }, h("strong", {}, p.viewpoint), h("div", {}, p.summary), postRefs(p.posts, P))),
-    (b.agrees_with_news || []).length ? h("h3", {}, "Where people back the news reports") : null,
-    (b.agrees_with_news || []).map(x => h("div", { class: "agree small" }, `“${x.news}” (${x.outlet}) `, postRefs(x.posts, P))),
-    (b.disputes_news || []).length ? h("h3", {}, "Where people dispute the news reports") : null,
-    (b.disputes_news || []).map(x => h("div", { class: "conflict small" }, `News (${x.outlet}): “${x.news}”. People say: ${x.what_people_say || ""} `, postRefs(x.posts, P))),
-    (b.new_leads || []).length ? h("h3", {}, "New leads to check") : null,
-    (b.new_leads || []).map(x => h("div", { class: "small" }, x.lead, " ", postRefs(x.posts, P))),
-    h("h3", {}, "Notable posts"), (b.notable_posts || []).map(x => { const p = P[x.post - 1]; return h("div", { class: "small" }, postRefs([x.post], P), " ", x.why || "",
-      p && p.excerpt ? h("blockquote", {}, p.excerpt) : null); }),
-    (b.to_check_next || []).length ? h("h3", {}, "What to check next") : null, h("ul", {}, (b.to_check_next || []).map(x => h("li", {}, x))),
-    h("h3", {}, "Caveats"), h("ul", { class: "small" }, b.caveats.map(x => h("li", {}, x))),
-    h("div", { class: "small soft" }, `Written by ${b.written_by} on ${when(b.made_at)} from ${b.captures_then} saved posts.`));
+    h("p", { class: "takeaway" }, s.main_takeaway || "The model gave no main finding."),
+    h("div", { class: "small" }, [plural(s.volume.saved_posts, "saved post"), ...volume, s.confidence ? "confidence: " + s.confidence : null].filter(Boolean).join(" · ")),
+    s.stances && Object.keys(s.stances).length ? h("div", {}, Object.entries(s.stances).map(([k, v]) => h("span", { class: "chip" }, `${k}: ${v}`))) : null,
+    fold("Sentiment by community", s.sentiment_by_community, (s.sentiment_by_community || []).map(x => h("div", { class: "small" }, `${x.community}: ${x.sentiment} `, postRefs(x.posts, P)))),
+    fold("Themes", b.themes, h("table", {}, h("tr", {}, h("th", {}, "Theme"), h("th", {}, "What people say"), h("th", {}, "Evidence")),
+      (b.themes || []).map(t => h("tr", {}, h("td", {}, t.theme), h("td", {}, t.what_people_say), h("td", {}, postRefs(t.posts, P)))))),
+    fold("Different perspectives", b.perspectives, (b.perspectives || []).map(p => h("div", { class: "version" }, h("strong", {}, p.viewpoint), h("div", {}, p.summary), postRefs(p.posts, P)))),
+    fold("Where people back the news reports", b.agrees_with_news, (b.agrees_with_news || []).map(x => h("div", { class: "agree small" }, `“${x.news}” (${x.outlet}) `, postRefs(x.posts, P)))),
+    fold("Where people dispute the news reports", b.disputes_news, (b.disputes_news || []).map(x => h("div", { class: "conflict small" }, `News (${x.outlet}): “${x.news}”. People say: ${x.what_people_say || ""} `, postRefs(x.posts, P)))),
+    fold("New leads to check", b.new_leads, (b.new_leads || []).map(x => h("div", { class: "small" }, x.lead, " ", postRefs(x.posts, P)))),
+    fold("Notable posts", b.notable_posts, (b.notable_posts || []).map(x => { const p = P[x.post - 1]; return h("div", { class: "small" }, postRefs([x.post], P), " ", x.why || "",
+      p && p.excerpt ? h("blockquote", {}, p.excerpt) : null); })),
+    fold("What to check next", b.to_check_next, h("ul", {}, (b.to_check_next || []).map(x => h("li", {}, x)))),
+    fold("Caveats", b.caveats, h("ul", { class: "small" }, b.caveats.map(x => h("li", {}, x)))),
+    h("div", { class: "small soft" }, `Written by ${b.written_by} on ${when(b.made_at)} from ${plural(b.captures_then, "saved post")}.`));
 }
 
 async function record() {
@@ -126,4 +251,4 @@ async function record() {
     h("table", {}, r.entries.map(e => h("tr", {}, h("td", { class: "small" }, when(e.at)), h("td", {}, e.who), h("td", {}, e.action), h("td", { class: "small soft" }, JSON.stringify(e.details))))));
 }
 
-T.pick(T.start);
+poll().finally(() => T.pick(T.start));   // the state first, so the first view knows what is running

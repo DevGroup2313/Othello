@@ -90,3 +90,12 @@ td.name, th.name { width: 16%; }
 td.nowrap, th.nowrap { white-space: nowrap; width: 1%; }
 td.name { overflow-wrap: normal; word-break: normal; }
 .status .bar { background: var(--line); }
+
+/* a list whose rows open something, and a plain link-like button */
+table.pick tr:not(:first-child) { cursor: pointer; }
+table.pick tr:not(:first-child):hover td { background: var(--chip); }
+button.link { border: 0; background: none; color: var(--accent); padding: 0; text-decoration: underline; margin: 4px 0; }
+.count.small { min-width: 52px; padding: 4px 6px; }
+.count.small strong { font-size: 18px; }
+.takeaway { font-size: 15px; font-weight: 600; margin: 6px 0; }
+.step input.wide { margin: 2px 0; }

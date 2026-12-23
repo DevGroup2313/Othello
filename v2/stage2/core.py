@@ -116,6 +116,27 @@ class Stage2:
         doc = self.sb.read_json("inbox/stage1.json", default=None)
         return doc or {"events": [], "outlets": [], "missing": True}
 
+    @staticmethod
+    def measured(e: dict) -> dict:
+        """An event's outlets and latest report, from Stage 1's hand-over (worked out here for older hand-over files)."""
+        from datetime import datetime, timezone
+        arts = e.get("articles") or []
+        out = {k: e[k] for k in ("outlet_count", "outlets", "first_seen", "last_seen", "found_outlets") if k in e}
+        if "outlets" not in out:
+            names = list(dict.fromkeys(a.get("outlet") for a in arts if a.get("outlet")))
+            out.update(outlet_count=len(names), outlets=[{"domain": d, "name": None} for d in names])
+        if "last_seen" not in out:
+            times = []
+            for a in arts:
+                try:
+                    t = datetime.fromisoformat(str(a.get("published_at") or "").replace("Z", "+00:00"))
+                    times.append(t if t.tzinfo else t.replace(tzinfo=timezone.utc))
+                except ValueError:
+                    pass
+            iso = lambda t: t.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+            out.update(first_seen=iso(min(times)) if times else None, last_seen=iso(max(times)) if times else None)
+        return out
+
     def event(self, event_id: int) -> dict | None:
         return next((e for e in self.inbox()["events"] if e["id"] == event_id), None)
 

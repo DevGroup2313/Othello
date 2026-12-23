@@ -333,6 +333,8 @@ def test_the_whole_path_through_sandboxed_helpers_and_clavis(tmp_path, monkeypat
         # Stage 2: a research window is asked of Clavis; only Clavis's Save panel (with its key) or the person may add posts
         code, st2 = call(s2, "/api/events", token=t2)
         assert code == 200 and st2["events"][0]["title"] == ev["title"]
+        assert st2["events"][0]["outlet_count"] == 3 and st2["events"][0]["last_seen"]   # Stage 1's measure reaches Stage 2
+        assert [o["name"] for o in st2["events"][0]["outlets"]] == ["Gazette", "Courier", "Herald"]
         assert call(s2, "/api/browse", {"event_id": ev["id"], "site": "x", "words": "harbour storm"}, token=t2)[1]["opened"] is True
         url, cap = opened[-1]
         assert url == "https://x.com/search?q=harbour%20storm&f=live"        # X's own search, for the person to use
@@ -428,6 +430,17 @@ def test_events_are_measured_and_a_typed_outlet_name_wins(tmp_path):
     db.step("collect", {"new": 3})
     db.step("collect", {"new": 5})                                            # the latest run replaces the earlier one
     assert db.steps()["collect"]["new"] == 5 and db.steps()["collect"]["at"]
+
+
+def test_stage2_orders_events_newest_first_even_from_an_older_hand_over():
+    from v2.stage2.core import Stage2
+    old = {"id": 1, "title": "Storm", "articles": [{"outlet": "a.example", "published_at": "2026-12-22T08:00:00Z"},
+                                                   {"outlet": "b.example", "published_at": "2026-12-23T09:00:00+00:00"},
+                                                   {"outlet": "a.example", "published_at": None}]}
+    m = Stage2.measured(old)                      # a hand-over written before outlet counts were passed on
+    assert m["outlet_count"] == 2 and m["last_seen"] == "2026-12-23T09:00:00Z" and m["first_seen"] == "2026-12-22T08:00:00Z"
+    new = {**old, "outlet_count": 5, "outlets": [], "first_seen": None, "last_seen": "2026-12-24T00:00:00Z"}
+    assert Stage2.measured(new)["outlet_count"] == 5 and Stage2.measured(new)["last_seen"] == "2026-12-24T00:00:00Z"
 
 
 def test_the_gateway_asks_local_models_to_keep_the_json_shape_and_falls_back(tmp_path):

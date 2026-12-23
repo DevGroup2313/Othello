@@ -1,7 +1,7 @@
 # Othello v2: Stages 1 and 2
 
 Othello v2 is a rebuild with an HTML base. Each pipeline stage runs in its own sandbox. This first part contains
-Stage 1 (news and research) and Stage 2 (reading and reactions). Stages 3 onwards from v1 are not yet rebuilt.
+Stage 1 (news outlets) and Stage 2 (social media). Stages 3 onwards from v1 are not yet rebuilt.
 
 To try it, download the test build for your computer from the repository's Releases page (a pre-release named
 "Othello v2 … (test build)"); see "The installable app" below. To start it from the repository folder instead
@@ -75,7 +75,12 @@ its outlet.
 Every step works without a model. When no model is chosen, pages are still read and claims can be added and compared
 by hand.
 
-## Stage 2: reading and reactions
+## Stage 2: social media
+
+The page lists the events from Stage 1, newest first, with each event's outlet count, saved posts and brief. Opening an
+event shows its workspace, with four steps above: Choose an event, Search and save posts, Read the saved posts, and
+Write the brief. The workspace shows what Stage 1 found in the news, so posts can be compared with it, and says when
+an event was not researched in Stage 1. The brief shows its main finding first; every other section opens on a click.
 
 Posts are **never collected by a program**. For each event, "Search on X in Clavis" or "Search on TikTok in Clavis"
 opens that site's own search in Clavis's research window. You can sign in there with your own account. You read and

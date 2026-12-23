@@ -35,8 +35,9 @@ async function boot() {
 }
 
 function drawHandovers(list) {
-  fill(document.getElementById("handovers"), h("div", {}, "Hand-over files"),
-    list.map(x => h("div", {}, `${x.from} → ${x.to}: ${x.exists ? "sent " + x.updated : "not yet"}`)));
+  const name = id => { const b = navButtons[id]; return b ? b.textContent.replace(/^\d+\s*·\s*/, "") : id; };
+  fill(document.getElementById("handovers"), h("div", {}, "Hand-overs"),
+    list.map(x => h("div", {}, `${name(x.from)} → ${name(x.to)}: ${x.exists ? "sent " + when(x.updated_at) : "not sent yet"}`)));
 }
 
 async function drawSettings() {

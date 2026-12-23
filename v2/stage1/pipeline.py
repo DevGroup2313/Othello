@@ -446,14 +446,16 @@ class Stage1:
     def handover(self) -> dict:
         events = []
         for e in self.db.all("SELECT * FROM events WHERE status = 'open' ORDER BY id"):
-            arts = self.db.all("SELECT a.id, a.url, a.headline, a.published_at, a.time_is, o.domain AS outlet, ea.role FROM articles a "
+            arts = self.db.all("SELECT a.id, a.url, a.headline, a.published_at, a.time_is, o.domain AS outlet, o.name AS outlet_name, "
+                               "ea.role FROM articles a "
                                "JOIN outlets o ON o.id = a.outlet_id JOIN event_articles ea ON ea.article_id = a.id "
                                "WHERE ea.event_id = ?", (e["id"],))
             claims = self.db.all("SELECT c.kind, c.text, c.number, c.who, c.quote, c.grounded, o.domain AS outlet, a.url FROM claims c "
                                  "JOIN articles a ON a.id = c.article_id JOIN outlets o ON o.id = a.outlet_id WHERE c.event_id = ?",
                                  (e["id"],))
             comp = self.db.one("SELECT result, method FROM comparisons WHERE event_id = ?", (e["id"],))
-            events.append({"id": e["id"], "title": e["title"], "outlet_count": len({a["outlet"] for a in arts}),
+            found = self.db.all("SELECT site FROM found_reports WHERE event_id = ?", (e["id"],))
+            events.append({"id": e["id"], "title": e["title"], **self.measure(arts, found), "researched_at": e["researched_at"],
                            "articles": arts, "claims": claims,
                            "comparison": json.loads(comp["result"]) if comp else None,
                            "compared_by": comp["method"] if comp else None})

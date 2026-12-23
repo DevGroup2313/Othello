@@ -39,9 +39,11 @@ def build(argv=None):
     def events(body, q):
         inbox = s2.inbox()
         briefs = s2.briefs()
-        return {"events": [{**e, "search_words": s2.search_words(e["title"]), "captures": s2.captures(e["id"]),
-                            "brief": briefs.get(e["id"])} for e in inbox["events"]],
-                "unfiled": [c for c in s2.captures() if c["event_id"] is None]}
+        out = [{**e, **s2.measured(e), "search_words": s2.search_words(e["title"]), "captures": s2.captures(e["id"]),
+                "brief": briefs.get(e["id"])} for e in inbox["events"]]
+        out.sort(key=lambda e: (e["last_seen"] or "", e["id"]), reverse=True)   # newest first, as in Stage 1
+        return {"events": out, "unfiled": [c for c in s2.captures() if c["event_id"] is None],
+                "order": "newest first, by each story's latest report"}
 
     @app.route("POST", "/api/browse")
     def browse(body, q):
@@ -80,13 +82,22 @@ def build(argv=None):
     def move(body, q):
         s2.x("UPDATE captures SET event_id = ? WHERE id = ?", (int(body["event_id"]), int(body["id"])))
 
+    def event_title(eid: int) -> str:
+        e = s2.event(eid)
+        if not e:
+            raise ValueError(f"There is no event {eid} from Stage 1.")
+        t = e["title"]
+        return "“" + (t if len(t) <= 70 else t[:69].rstrip() + "…") + "”"
+
     @app.route("POST", "/api/read")
     def read(body, q):
-        return jobs.start(f"Read saved posts for event {int(body['event_id'])}", s2.read_all, int(body["event_id"]))
+        eid = int(body["event_id"])
+        return jobs.start("Reading the saved posts on " + event_title(eid), s2.read_all, eid, about={"step": 3, "event_id": eid})
 
     @app.route("POST", "/api/brief")
     def brief(body, q):
-        return jobs.start(f"Write the brief for event {int(body['event_id'])}", s2.brief, int(body["event_id"]))
+        eid = int(body["event_id"])
+        return jobs.start("Writing the brief on " + event_title(eid), s2.brief, eid, about={"step": 4, "event_id": eid})
 
     @app.route("POST", "/api/handover")
     def handover(body, q):

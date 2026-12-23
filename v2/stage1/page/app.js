@@ -54,21 +54,6 @@ function summary(r) {
   return parts.join(", ");
 }
 
-// a time, short: "9:24 PM" today ("today 9:24 PM" beside other dates), "Dec 22, 9:24 PM" on another day
-function short(iso, sayToday) {
-  if (!iso) return "";
-  const d = new Date(iso);
-  if (isNaN(d)) return String(iso);
-  const today = new Date().toDateString() === d.toDateString();
-  return today ? (sayToday ? "today " : "") + d.toLocaleTimeString([], { timeStyle: "short" })
-    : d.toLocaleString([], { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" });
-}
-
-const plural = (n, one, many) => `${n} ${n === 1 ? one : (many || one + "s")}`;
-
-// an outlet's short name: the name you typed for its feed, otherwise its web address
-const outletName = o => o.name || o.domain;
-
 // ---------------------------------------------------------------- guided steps
 function drawSteps() {
   const s = S, st = s.steps || {}, c = s.counts, j = s.jobs.current;

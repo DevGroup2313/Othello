@@ -35,7 +35,7 @@ from v2.common.server import ApiError, App  # noqa: E402
 
 STAGES = [
     {"id": "stage1", "name": "1 · News outlets", "module": "v2.stage1.helper"},
-    {"id": "stage2", "name": "2 · Reading and reactions", "module": "v2.stage2.helper"},
+    {"id": "stage2", "name": "2 · Social media", "module": "v2.stage2.helper"},
 ]
 HANDOVERS = [("stage1", "stage2")]   # (from, to)
 TASKS = {
@@ -305,7 +305,8 @@ class Host:
         for src, dst in HANDOVERS:
             f = self.data / src / "outbox" / "handover.json"
             out.append({"from": src, "to": dst, "exists": f.exists(),
-                        "updated": time.strftime("%Y-%m-%d %H:%M", time.localtime(f.stat().st_mtime)) if f.exists() else None})
+                        "updated": time.strftime("%Y-%m-%d %H:%M", time.localtime(f.stat().st_mtime)) if f.exists() else None,
+                        "updated_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(f.stat().st_mtime)) if f.exists() else None})
         return out
 
     # -------------------------------------------------- stages
