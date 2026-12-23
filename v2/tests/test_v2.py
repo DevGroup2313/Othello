@@ -287,11 +287,16 @@ def test_the_whole_path_through_sandboxed_helpers_and_clavis(tmp_path, monkeypat
         call(s1, "/api/collect", {}, token=t1)
         last = wait_job(s1, t1)
         assert last["status"] == "done" and last["result"]["new"] == 6, last
+        steps = call(s1, "/api/state", token=t1)[1]["steps"]     # the guided bar knows what step 1 did
+        assert steps["collect"]["new"] == 6 and steps["collect"]["sources"] == 3 and "overlaps" not in steps
         call(s1, "/api/overlaps", {}, token=t1)
         assert wait_job(s1, t1)["result"]["events"] == 1
         events = call(s1, "/api/events", token=t1)[1]["events"]
         assert len(events) == 1 and len(events[0]["articles"]) == 3     # the three storm stories, not the others
-        call(s1, "/api/research", {"event_id": events[0]["id"]}, token=t1)
+        assert events[0]["outlet_count"] == 3 and events[0]["first_seen"] <= events[0]["last_seen"]
+        assert [o["name"] for o in events[0]["outlets"]] == ["Gazette", "Courier", "Herald"]   # typed names, first to report first
+        started = call(s1, "/api/research", {"event_id": events[0]["id"]}, token=t1)[1]
+        assert started["event_id"] == events[0]["id"] and started["step"] == 3    # the page can mark the event being researched
         last = wait_job(s1, t1)
         assert last["status"] == "done" and last["result"]["read"] == 3, last
         # the news search was asked with the event's days, leaving out the outlets already in it; its problems are shown
@@ -316,6 +321,7 @@ def test_the_whole_path_through_sandboxed_helpers_and_clavis(tmp_path, monkeypat
         db = (tmp_path / "othello" / "stage1" / "data" / "stage1.sqlite3").read_bytes()
         assert b"engineers inspect the walls" not in db
         call(s1, "/api/handover", {}, token=t1)
+        assert call(s1, "/api/state", token=t1)[1]["steps"]["handover"]["events"] == 1
         inbox = tmp_path / "othello" / "stage2" / "inbox" / "stage1.json"
         for _ in range(40):
             if inbox.exists():
@@ -395,6 +401,33 @@ def test_stage1_still_reads_and_lists_when_no_model_is_chosen(tmp_path):
                            published_at=None, time_is="feed", language=None, source_id=None)
     db.run("INSERT INTO claims (event_id, article_id, text, method, created_at) VALUES (?, ?, '300 homes', 'person', 'now')", (eid, a2))
     assert "compare by hand" in s1.compare(eid)["note"]
+
+
+def test_events_are_measured_and_a_typed_outlet_name_wins(tmp_path):
+    from v2.stage1.pipeline import Stage1
+    from v2.stage1.store import Store
+
+    db = Store(tmp_path / "s.sqlite3")
+    oid = db.outlet("www.theguardian.com", "World news | The Guardian")      # a feed's long title fills a gap
+    assert db.outlet("theguardian.com", "Something else") == oid
+    assert db.one("SELECT name FROM outlets")["name"] == "World news | The Guardian"
+    db.outlet("theguardian.com", "The Guardian", override=True)             # the name a person typed replaces it
+    assert db.one("SELECT name FROM outlets")["name"] == "The Guardian"
+
+    arts = [{"outlet": "b.example", "outlet_name": "B", "published_at": "2026-12-23T10:00:00Z"},
+            {"outlet": "a.example", "outlet_name": None, "published_at": "2026-12-23T09:00:00+00:00"},
+            {"outlet": "b.example", "outlet_name": "B", "published_at": "2026-12-23T08:30:00Z"},
+            {"outlet": "c.example", "outlet_name": None, "published_at": None}]
+    found = [{"site": "www.a.example"}, {"site": "d.example"}, {"site": "D.example"}, {"site": None}]
+    m = Stage1.measure(arts, found)
+    assert m["outlet_count"] == 3 and [o["domain"] for o in m["outlets"]] == ["b.example", "a.example", "c.example"]
+    assert m["found_outlets"] == 1                                            # d.example only: a.example is already in
+    assert (m["first_seen"], m["last_seen"]) == ("2026-12-23T08:30:00Z", "2026-12-23T10:00:00Z")
+    assert Stage1.measure([], [])["first_seen"] is None
+
+    db.step("collect", {"new": 3})
+    db.step("collect", {"new": 5})                                            # the latest run replaces the earlier one
+    assert db.steps()["collect"]["new"] == 5 and db.steps()["collect"]["at"]
 
 
 def test_the_gateway_asks_local_models_to_keep_the_json_shape_and_falls_back(tmp_path):

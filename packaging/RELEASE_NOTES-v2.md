@@ -21,7 +21,7 @@ On a Mac, choose Apple menu, About This Mac: "Chip: Apple M…" means an Apple c
 
 * Settings, Built-in AI: download the models once. Stage 1 uses Qwen3 4B Instruct 2507 (about 2.3 GB) and Stage 2 uses Qwen3-VL 4B Instruct (about 2.8 GB). Models already downloaded by Othello v1 are used as they are. Ollama or an API can be chosen instead.
 * Clavis starts by itself. In the background it downloads GDELT's 15-minute lists of news articles in English and other languages (the last 12 hours at first, then about 9 MB every 15 minutes while Othello v2 is open). Settings, "News search (Clavis)" shows what it holds and can switch to English only, or off.
-* Stage 1: add news outlets (a site's address is enough when it lists a feed), press Collect headlines, then Find events several outlets report, then Research through Clavis on an event.
+* Stage 1: add news outlets (a site's address is enough when it lists a feed), then follow the steps at the top of the page: 1 Collect headlines, 2 Find events, 3 Research (press Research through Clavis on an event), 4 Send to Stage 2.
 * Stage 2: the research window opens inside Othello v2 for you to sign in to your own X or TikTok account and look at posts yourself. Othello does not scrape or collect posts on its own.
 
 Your data stays in the OthelloData folder in your home folder (OthelloData/v2); updating or removing the app does not touch it.

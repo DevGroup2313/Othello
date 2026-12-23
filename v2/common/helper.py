@@ -44,11 +44,13 @@ class Jobs:
         if self.current is not None:
             self.current.update(done=done, total=total, message=message)
 
-    def start(self, name: str, fn, *args) -> dict:
+    def start(self, name: str, fn, *args, about: dict | None = None) -> dict:
+        """about: details the page may use, such as the event being researched or the step of the guided bar."""
         with self._lock:
             if self.current is not None:
                 raise ValueError(f"“{self.current['name']}” is still running. Wait for it to finish.")
-            self.current = {"name": name, "started": time.strftime("%H:%M:%S"), "done": 0, "total": 0, "message": "Starting"}
+            self.current = {**(about or {}), "name": name, "started": time.strftime("%H:%M:%S"), "done": 0, "total": 0,
+                            "message": "Starting"}
 
         def run():
             try:

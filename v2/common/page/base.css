@@ -50,3 +50,43 @@ td.fit { width: 1%; white-space: nowrap; }
 input, select, textarea { max-width: 100%; }
 @media (max-width: 640px) { body { padding: 10px; } th, td { padding: 4px; } table { display: block; overflow-x: auto; }
   .row > input.grow { flex-basis: 100%; } }
+
+/* a short line under a page's title, with the full explanation behind "How this works" */
+.lead { margin: 2px 0 10px; max-width: 80ch; }
+details.help { display: inline; }
+details.help > summary { display: inline; color: var(--accent); text-decoration: underline; margin-left: 4px; }
+details.help[open] { display: block; background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 10px 14px; margin-top: 8px; color: var(--ink); }
+details.help[open] > summary { margin-left: 0; }
+details.help ol, details.help p { margin: 8px 0 0; }
+details.help li { margin: 4px 0; }
+
+/* guided steps: what each step last did, and which step comes next */
+.steps { list-style: none; padding: 0; margin: 10px 0; display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 8px; counter-reset: step; }
+.step { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 10px 12px; display: flex; flex-direction: column; gap: 4px; }
+.step .head { display: flex; align-items: center; gap: 8px; font-weight: 600; }
+.step .num { flex: none; width: 22px; height: 22px; border-radius: 50%; display: grid; place-items: center; font-size: 12px; background: var(--chip); color: var(--soft); }
+.step .what { font-size: 12.5px; color: var(--soft); flex: 1; }
+.step button { align-self: flex-start; }
+.step.done .num { background: var(--agree); color: var(--ok); }
+.step.next { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent); }
+.step.next .num, .step.running .num { background: var(--accent); color: #fff; }
+.step.running { border-color: var(--accent); }
+.step .tag { font-size: 11.5px; font-weight: 600; color: var(--accent); text-transform: uppercase; letter-spacing: .04em; }
+@media (max-width: 900px) { .steps { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+@media (max-width: 480px) { .steps { grid-template-columns: 1fr; } }
+
+/* an event card: the measured outlet count beside the headline */
+.event-head { display: flex; gap: 12px; align-items: flex-start; }
+.event-head h2 { margin: 0 0 4px; }
+.count { flex: none; min-width: 64px; text-align: center; background: var(--chip); border-radius: 10px; padding: 6px 8px; line-height: 1.1; }
+.count strong { display: block; font-size: 24px; }
+.count span { font-size: 11.5px; color: var(--soft); }
+.actions { display: flex; gap: 6px; flex-wrap: wrap; justify-content: flex-end; }
+.chip.now { background: var(--accent); color: #fff; }
+@media (max-width: 640px) { .event-head { flex-wrap: wrap; } .actions { justify-content: flex-start; } }
+
+/* tables whose first column is a short name and whose times stay on one line */
+td.name, th.name { width: 16%; }
+td.nowrap, th.nowrap { white-space: nowrap; width: 1%; }
+td.name { overflow-wrap: normal; word-break: normal; }
+.status .bar { background: var(--line); }

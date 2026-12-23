@@ -68,8 +68,9 @@ class Stage1:
                         result, _ = read_feed(body, base_url=found[0], source_language=None, headers=headers)
                     if result.error:
                         raise RuntimeError(result.error)
+                    typed = src["name"] if src["name"] != urllib.parse.urlsplit(src["url"]).hostname else None
                     records = [{"url": r["url"], "headline": r["headline"], "published_at": r["published_at"],
-                                "time_is": r["time_source"], "outlet_name": r.get("outlet_name"), "language": r.get("language")}
+                                "time_is": r["time_source"], "outlet_name": None, "language": r.get("language")}
                                for r in result.records]
                 else:   # a GDELT search, asked through Clavis: its kept 15-minute files first, then GDELT's search
                     found = self.clavis.search(src["query"], ["gdelt_files", "gdelt"], 50)
@@ -84,6 +85,15 @@ class Stage1:
                                                      outlet_name=r.get("outlet_name"), published_at=r["published_at"],
                                                      time_is=r["time_is"], language=r.get("language"), source_id=src["id"])
                     new += made
+                if src["kind"] == "rss" and typed and records:
+                    # The feed's own title is often long ("World news | The Guardian"): the name the person typed names
+                    # the site most of the feed's articles come from. A feed of many sites (no site has half) renames none.
+                    sites = defaultdict(int)
+                    for r in records:
+                        sites[domain_of(r["url"])] += 1
+                    main, n = max(sites.items(), key=lambda kv: kv[1])
+                    if n * 2 >= len(records):
+                        self.db.outlet(main, typed, override=True)
                 stats["new"] += new
                 stats["seen"] += len(records)
                 status_text = f"ok: {new} new of {len(records)}"
@@ -92,6 +102,8 @@ class Stage1:
                 stats["errors"].append({"source": src["name"], "error": str(e)})
             self.db.run("UPDATE sources SET last_status = ?, last_run = ? WHERE id = ?", (status_text, now(), src["id"]))
         self.record.add("collected", "system", **stats)
+        self.db.step("collect", {"new": stats["new"], "seen": stats["seen"], "sources": stats["sources"],
+                                 "problems": len(stats["errors"])})
         return stats
 
     # -------------------------------------------------- events several outlets report
@@ -129,6 +141,7 @@ class Stage1:
                 self.db.run("INSERT OR IGNORE INTO event_articles (event_id, article_id) VALUES (?, ?)", (eid, arts[i]["id"]))
             made += 1
         self.record.add("overlaps_found", "system", events=made, threshold=threshold)
+        self.db.step("overlaps", {"events": made, "articles_checked": len(arts)})
         return {"events": made, "articles_checked": len(arts)}
 
     # -------------------------------------------------- research through Clavis
@@ -406,6 +419,28 @@ class Stage1:
                         "claims": ground["n"], "claims_grounded": ground["g"] or 0, "flags": flags[:50]})
         return out
 
+    # -------------------------------------------------- events for the page
+
+    @staticmethod
+    def measure(articles: list[dict], found: list[dict]) -> dict:
+        """How widely a story was reported: the different outlets with an article in the event (first to report first),
+        and the other outlets Clavis's news search found but that are not read into the event."""
+        first: dict[str, tuple] = {}
+        times = []
+        for a in articles:
+            t = parse_time(a.get("published_at"))
+            if t:
+                times.append(t)
+            key = (t is None, t or datetime.max.replace(tzinfo=timezone.utc))
+            if a["outlet"] not in first or key < first[a["outlet"]][0]:
+                first[a["outlet"]] = (key, a.get("outlet_name"))
+        outlets = [{"domain": d, "name": n} for d, (_k, n) in sorted(first.items(), key=lambda kv: kv[1][0])]
+        site = lambda x: str(x or "").lower().removeprefix("www.")
+        others = {site(f.get("site")) for f in found if f.get("site")} - {site(d) for d in first}
+        iso = lambda t: t.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ") if t else None
+        return {"outlet_count": len(outlets), "outlets": outlets, "found_outlets": len(others),
+                "first_seen": iso(min(times) if times else None), "last_seen": iso(max(times) if times else None)}
+
     # -------------------------------------------------- hand-over to Stage 2
 
     def handover(self) -> dict:
@@ -418,7 +453,8 @@ class Stage1:
                                  "JOIN articles a ON a.id = c.article_id JOIN outlets o ON o.id = a.outlet_id WHERE c.event_id = ?",
                                  (e["id"],))
             comp = self.db.one("SELECT result, method FROM comparisons WHERE event_id = ?", (e["id"],))
-            events.append({"id": e["id"], "title": e["title"], "articles": arts, "claims": claims,
+            events.append({"id": e["id"], "title": e["title"], "outlet_count": len({a["outlet"] for a in arts}),
+                           "articles": arts, "claims": claims,
                            "comparison": json.loads(comp["result"]) if comp else None,
                            "compared_by": comp["method"] if comp else None})
         profiles = [{k: p[k] for k in ("domain", "name", "owner_group", "articles", "events", "first_to_report",
@@ -428,4 +464,5 @@ class Stage1:
                                                 "note": "Facts, short quotes and links only: no article text is passed on."})
         self.sb.write_json("outbox/handover.json", doc)
         self.record.add("handover_written", "system", events=len(events))
+        self.db.step("handover", {"events": len(events)})
         return {"events": len(events), "file": "outbox/handover.json"}

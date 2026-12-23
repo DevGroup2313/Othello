@@ -28,7 +28,7 @@ async function events() {
     h("div", {}, h("strong", {}, "Clavis: "), s.clavis.ok ? h("span", { class: s.clavis.browse ? "chip ok" : "chip" }, s.clavis.browse ? "built in, research window ready"
       : "built in; the research window opens only in Othello's own window (not when Othello runs in a web browser)")
       : h("span", { class: "chip bad" }, s.clavis.error)),
-    h("div", { class: "small soft" }, s.inbox.missing ? "No events from Stage 1 yet. In Stage 1, press “Send events to Stage 2”." : `${s.inbox.events} events from Stage 1, sent ${when(s.inbox.made_at)}.`),
+    h("div", { class: "small soft" }, s.inbox.missing ? "No events from Stage 1 yet. In Stage 1, use step 4, “Send to Stage 2”." : `${s.inbox.events} events from Stage 1, sent ${when(s.inbox.made_at)}.`),
     h("div", { class: "row" }, h("button", { onclick: async () => { const r = await api("/api/handover", {}); say(jobEl, `Hand-over written for ${r.events} events.`); } }, "Write Stage 2's hand-over")));
   const unfiled = data.unfiled.length ? h("div", { class: "panel" }, h("h3", {}, "Saved posts not linked to an event"),
     data.unfiled.map(c => captureRow(c, data.events))) : null;

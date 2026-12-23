@@ -36,6 +36,7 @@ CREATE TABLE IF NOT EXISTS flags (id INTEGER PRIMARY KEY, event_id INTEGER NOT N
 CREATE TABLE IF NOT EXISTS found_reports (id INTEGER PRIMARY KEY, event_id INTEGER NOT NULL REFERENCES events(id) ON DELETE CASCADE,
   url TEXT NOT NULL, title TEXT, site TEXT, date TEXT, date_is TEXT, source TEXT, language TEXT, matched_on TEXT,
   copies INTEGER, credit TEXT, article_id INTEGER, found_at TEXT NOT NULL, UNIQUE (event_id, url));
+CREATE TABLE IF NOT EXISTS steps (name TEXT PRIMARY KEY, at TEXT NOT NULL, result TEXT);
 """
 
 
@@ -73,12 +74,13 @@ class Store:
         c.commit()
         return cur.lastrowid
 
-    def outlet(self, domain: str, name: str | None = None) -> int:
+    def outlet(self, domain: str, name: str | None = None, override: bool = False) -> int:
+        """The outlet for a site. A name a person typed (override) replaces any earlier one; others only fill a gap."""
         domain = (domain or "unknown").lower()
         domain = domain[4:] if domain.startswith("www.") else domain
         row = self.one("SELECT id, name FROM outlets WHERE domain = ?", (domain,))
         if row:
-            if name and not row["name"]:
+            if name and (override or not row["name"]) and row["name"] != name:
                 self.run("UPDATE outlets SET name = ? WHERE id = ?", (name, row["id"]))
             return row["id"]
         return self.run("INSERT INTO outlets (domain, name) VALUES (?, ?)", (domain, name))
@@ -93,6 +95,14 @@ class Store:
                        "source_id, origin) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
                        (oid, url, headline[:500], published_at, time_is, now(), language, source_id, origin))
         return aid, True
+
+    def step(self, name: str, result: dict) -> None:
+        """When a step of the guided bar last ran, and what it found."""
+        self.run("INSERT INTO steps (name, at, result) VALUES (?, ?, ?) ON CONFLICT (name) DO UPDATE SET at = excluded.at, "
+                 "result = excluded.result", (name, now(), self.dumps(result)))
+
+    def steps(self) -> dict:
+        return {r["name"]: {"at": r["at"], **json.loads(r["result"] or "{}")} for r in self.all("SELECT * FROM steps")}
 
     @staticmethod
     def dumps(x) -> str:

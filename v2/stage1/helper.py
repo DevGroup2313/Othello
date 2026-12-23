@@ -25,13 +25,15 @@ def build(argv=None):
     def state(body, q):
         counts = db.one("SELECT (SELECT COUNT(*) FROM articles) AS articles, (SELECT COUNT(*) FROM outlets) AS outlets, "
                         "(SELECT COUNT(*) FROM events) AS events, (SELECT COUNT(*) FROM claims) AS claims, "
+                        "(SELECT COUNT(*) FROM events WHERE researched_at IS NOT NULL) AS researched, "
+                        "(SELECT MAX(researched_at) FROM events) AS last_research, "
                         "(SELECT COUNT(*) FROM flags WHERE status = 'open') AS open_flags")
         try:
             clavis_state = clavis.status()
             clavis_ok = True
         except Exception as e:
             clavis_state, clavis_ok = {"error": str(e)}, False
-        return {"counts": counts, "jobs": jobs.state(), "clavis": {"ok": clavis_ok, **clavis_state},
+        return {"counts": counts, "steps": db.steps(), "jobs": jobs.state(), "clavis": {"ok": clavis_ok, **clavis_state},
                 "sources": db.all("SELECT * FROM sources ORDER BY id"), "allowed": sorted(sb.allow)}
 
     @app.route("POST", "/api/sources")
@@ -79,31 +81,46 @@ def build(argv=None):
     @app.route("GET", "/api/articles")
     def list_articles(body, q):
         return {"articles": db.all("SELECT a.id, a.url, a.headline, a.published_at, a.time_is, a.origin, o.domain AS outlet, "
-                                   "(SELECT GROUP_CONCAT(event_id) FROM event_articles WHERE article_id = a.id) AS events "
+                                   "o.name AS outlet_name, "
+                                   "(SELECT GROUP_CONCAT(event_id) FROM event_articles WHERE article_id = a.id) AS events, "
+                                   "(SELECT e.id FROM event_articles ea JOIN events e ON e.id = ea.event_id "
+                                   " WHERE ea.article_id = a.id ORDER BY e.id LIMIT 1) AS event_id, "
+                                   "(SELECT e.title FROM event_articles ea JOIN events e ON e.id = ea.event_id "
+                                   " WHERE ea.article_id = a.id ORDER BY e.id LIMIT 1) AS event_title "
                                    "FROM articles a JOIN outlets o ON o.id = a.outlet_id ORDER BY a.published_at DESC LIMIT 500")}
+
+    def event_title(eid: int) -> str:
+        e = db.one("SELECT title FROM events WHERE id = ?", (eid,))
+        if not e:
+            raise ValueError(f"There is no event {eid}.")
+        t = e["title"]
+        return "“" + (t if len(t) <= 70 else t[:69].rstrip() + "…") + "”"
 
     @app.route("POST", "/api/collect")
     def collect(body, q):
-        return jobs.start("Collect headlines", s1.collect)
+        return jobs.start("Collecting headlines", s1.collect, about={"step": 1})
 
     @app.route("POST", "/api/overlaps")
     def overlaps(body, q):
-        return jobs.start("Find events several outlets report", s1.find_overlaps)
+        return jobs.start("Finding events", s1.find_overlaps, about={"step": 2})
 
     @app.route("POST", "/api/research")
     def research(body, q):
-        return jobs.start(f"Research event {int(body['event_id'])}", s1.research, int(body["event_id"]))
+        eid = int(body["event_id"])
+        return jobs.start("Researching " + event_title(eid), s1.research, eid, about={"step": 3, "event_id": eid})
 
     @app.route("POST", "/api/found/read")
     def read_found(body, q):
-        return jobs.start("Read a report found by search", s1.read_found, int(body["id"]))
+        f = db.one("SELECT event_id FROM found_reports WHERE id = ?", (int(body["id"]),))
+        eid = f["event_id"] if f else None
+        return jobs.start("Reading a report found by search", s1.read_found, int(body["id"]), about={"step": 3, "event_id": eid})
 
     @app.route("GET", "/api/events")
     def events(body, q):
         import json as _json
         out = []
         for e in db.all("SELECT * FROM events ORDER BY id DESC"):
-            arts = db.all("SELECT a.id, a.url, a.headline, a.published_at, a.time_is, ea.role, o.domain AS outlet, "
+            arts = db.all("SELECT a.id, a.url, a.headline, a.published_at, a.time_is, ea.role, o.domain AS outlet, o.name AS outlet_name, "
                           "(SELECT status FROM reads r WHERE r.article_id = a.id ORDER BY r.id DESC LIMIT 1) AS read_status, "
                           "(SELECT COALESCE(error, note) FROM reads r WHERE r.article_id = a.id ORDER BY r.id DESC LIMIT 1) AS read_note, "
                           "(SELECT summary FROM reads r WHERE r.article_id = a.id ORDER BY r.id DESC LIMIT 1) AS summary, "
@@ -117,9 +134,11 @@ def build(argv=None):
                            (e["id"],))
             found = db.all("SELECT f.*, (SELECT status FROM reads r WHERE r.article_id = f.article_id ORDER BY r.id DESC LIMIT 1) "
                            "AS read_status FROM found_reports f WHERE f.event_id = ? ORDER BY f.article_id IS NULL, f.id", (e["id"],))
-            out.append({**e, "articles": arts, "claims": claims, "flags": flags, "found": found,
+            out.append({**e, **s1.measure(arts, found), "articles": arts, "claims": claims, "flags": flags, "found": found,
                         "comparison": _json.loads(comp["result"]) if comp else None, "compared_by": comp["method"] if comp else None})
-        return {"events": out}
+        # newest first, by each story's latest report (an event with no dated article goes last)
+        out.sort(key=lambda e: (e["last_seen"] or "", e["id"]), reverse=True)
+        return {"events": out, "order": "newest first, by each story's latest report"}
 
     @app.route("POST", "/api/events/remove-article")
     def remove_from_event(body, q):
@@ -146,7 +165,8 @@ def build(argv=None):
 
     @app.route("POST", "/api/compare")
     def compare(body, q):
-        return jobs.start(f"Compare outlets on event {int(body['event_id'])}", s1.compare, int(body["event_id"]))
+        eid = int(body["event_id"])
+        return jobs.start("Comparing outlets on " + event_title(eid), s1.compare, eid, about={"step": 3, "event_id": eid})
 
     @app.route("POST", "/api/flags/decide")
     def decide_flag(body, q):

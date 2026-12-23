@@ -34,7 +34,7 @@ from v2.common.schemas import SCHEMAS  # noqa: E402
 from v2.common.server import ApiError, App  # noqa: E402
 
 STAGES = [
-    {"id": "stage1", "name": "1 · News and research", "module": "v2.stage1.helper"},
+    {"id": "stage1", "name": "1 · News outlets", "module": "v2.stage1.helper"},
     {"id": "stage2", "name": "2 · Reading and reactions", "module": "v2.stage2.helper"},
 ]
 HANDOVERS = [("stage1", "stage2")]   # (from, to)

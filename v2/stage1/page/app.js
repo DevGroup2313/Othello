@@ -1,6 +1,6 @@
 "use strict";
-const view = document.getElementById("view"), jobEl = document.getElementById("job");
-let tab = null, lastJob = null;
+const view = document.getElementById("view"), jobEl = document.getElementById("job"), stepsEl = document.getElementById("steps");
+let tab = null, S = null, timer = null, seenJob, focusEvent = null;
 const T = tabs(document.getElementById("tabs"), [["sources", "Sources"], ["events", "Events"], ["outlets", "Outlet profiles"],
   ["headlines", "Headlines"], ["record", "Record"]], id => { tab = id; draw(); });
 
@@ -9,26 +9,38 @@ async function draw() {
   catch (e) { fill(view, h("div", { class: "status bad" }, e.message)); }
 }
 
+// start a piece of background work; the page follows it until it ends
 async function run(path, body) {
-  try { await api(path, body); poll(); } catch (e) { say(jobEl, e.message, true); }
+  try { await api(path, body); } catch (e) { return say(jobEl, e.message, true); }
+  poll();
 }
 
+// the stage's state now: its sources, counts, steps and the work running
+async function fresh() {
+  S = await api("/api/state");
+  drawSteps();
+  return S;
+}
+
+// checks every second while work runs, and every 5 seconds otherwise; the view is redrawn when work starts or ends
 async function poll() {
-  const s = await api("/api/state");
-  const j = s.jobs.current;
+  clearTimeout(timer);
+  try { await fresh(); } catch (e) { say(jobEl, e.message, true); timer = setTimeout(poll, 5000); return; }
+  const j = S.jobs.current, key = j ? j.name + j.started : null;
   if (j) {
     const pct = j.total ? Math.round(100 * j.done / j.total) : 0;
-    fill(jobEl, h("div", {}, `${j.name}: ${j.message}`), h("div", { class: "bar" }, Object.assign(h("div"), { style: "" })));
-    jobEl.querySelector(".bar > div").style.width = pct + "%";
+    const bar = h("div", { class: "bar" }, h("div"));
+    fill(jobEl, h("div", {}, `${j.name}: ${j.message}`), bar);
+    bar.firstChild.style.width = pct + "%";
     jobEl.className = "status";
-    setTimeout(poll, 1000);
-  } else if (s.jobs.last && s.jobs.last !== lastJob && JSON.stringify(s.jobs.last) !== JSON.stringify(lastJob)) {
-    lastJob = s.jobs.last;
-    const r = s.jobs.last;
+  } else if (seenJob && S.jobs.last) {   // the work this page was following has ended
+    const r = S.jobs.last;
     say(jobEl, r.status === "done" ? `${r.name}: finished. ${summary(r.result)}` : `${r.name} failed: ${r.error}`, r.status !== "done");
-    draw();
   }
-  return s;
+  const changed = seenJob !== undefined && key !== seenJob;
+  seenJob = key;
+  if (changed && tab) draw();
+  timer = setTimeout(poll, j ? 1000 : 5000);
 }
 
 function summary(r) {
@@ -42,27 +54,87 @@ function summary(r) {
   return parts.join(", ");
 }
 
+// a time, short: "9:24 PM" today ("today 9:24 PM" beside other dates), "Dec 22, 9:24 PM" on another day
+function short(iso, sayToday) {
+  if (!iso) return "";
+  const d = new Date(iso);
+  if (isNaN(d)) return String(iso);
+  const today = new Date().toDateString() === d.toDateString();
+  return today ? (sayToday ? "today " : "") + d.toLocaleTimeString([], { timeStyle: "short" })
+    : d.toLocaleString([], { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" });
+}
+
+const plural = (n, one, many) => `${n} ${n === 1 ? one : (many || one + "s")}`;
+
+// an outlet's short name: the name you typed for its feed, otherwise its web address
+const outletName = o => o.name || o.domain;
+
+// ---------------------------------------------------------------- guided steps
+function drawSteps() {
+  const s = S, st = s.steps || {}, c = s.counts, j = s.jobs.current;
+  const col = st.collect, ov = st.overlaps, sent = st.handover;
+  let next = null;
+  if (!s.sources.length || !col) next = 1;
+  else if (!ov || ov.at < col.at) next = 2;
+  else if (!c.events) next = 1;
+  else if (!c.researched) next = 3;
+  else if (!sent || (c.last_research && sent.at < c.last_research)) next = 4;
+  const steps = [
+    { n: 1, title: "Collect headlines", done: !!col,
+      what: !s.sources.length ? "Add a news feed under Sources first."
+        : col ? `${short(col.at)}: ${col.new} new of ${col.seen} from ${plural(col.sources, "source")}${col.problems ? `, ${plural(col.problems, "problem")} (see Sources)` : ""}`
+        : `${plural(s.sources.length, "source")} ready, not collected yet.`,
+      button: s.sources.length ? ["Collect headlines", () => run("/api/collect", {})] : ["Add a source", () => T.pick("sources")] },
+    { n: 2, title: "Find events", done: !!ov,
+      what: ov ? `${plural(c.events, "event")} so far; last looked ${short(ov.at)}${ov.at < (col || {}).at ? ", before the latest headlines" : ""}.`
+        : col ? "Group headlines that several outlets published." : "Collect headlines first.",
+      button: ["Find events", () => run("/api/overlaps", {})], off: !col },
+    { n: 3, title: "Research", done: c.researched > 0,
+      what: c.events ? `${c.researched} of ${plural(c.events, "event")} researched.` : "Find events first.",
+      button: ["Choose an event", () => T.pick("events")], off: !c.events, always: true },
+    { n: 4, title: "Send to Stage 2", done: !!sent,
+      what: sent ? `${plural(sent.events, "event")} sent ${short(sent.at)}${next === 4 ? "; research has changed since" : ""}.`
+        : c.events ? "Not sent yet." : "Find events first.",
+      button: ["Send to Stage 2", sendToStage2], off: !c.events },
+  ];
+  fill(stepsEl, steps.map(x => {
+    const running = j && j.step === x.n;
+    const [label, fn] = x.button;
+    return h("li", { class: "step" + (running ? " running" : x.n === next ? " next" : x.done ? " done" : "") },
+      h("div", { class: "head" }, h("span", { class: "num" }, x.done && !running && x.n !== next ? "✓" : String(x.n)), x.title),
+      running ? h("div", { class: "tag" }, "Running now") : x.n === next ? h("div", { class: "tag" }, "Next step") : null,
+      h("div", { class: "what" }, x.what),
+      h("button", { class: x.n === next ? "primary" : null, disabled: x.off || (j && !x.always) ? true : null,
+        title: j && !x.always ? `Wait for “${j.name}” to finish` : null, onclick: fn }, label));
+  }));
+}
+
+async function sendToStage2() {
+  try { const r = await api("/api/handover", {}); say(jobEl, `Sent ${plural(r.events, "event")} to Stage 2.`); }
+  catch (e) { say(jobEl, e.message, true); }
+  await fresh();
+}
+
 // ---------------------------------------------------------------- sources
 async function sources() {
-  const s = await poll();
-  const name = h("input", { placeholder: "Name (e.g. BBC World)" }), url = h("input", { class: "grow", placeholder: "Feed address, https://…" });
+  const s = await fresh();
+  const name = h("input", { placeholder: "Name (e.g. BBC News)" }), url = h("input", { class: "grow", placeholder: "Feed address, https://…" });
   const gq = h("input", { class: "grow", placeholder: "Words to search in GDELT (through Clavis)" });
   fill(view,
     h("div", { class: "panel" }, h("strong", {}, "Clavis: "), s.clavis.ok ? h("span", { class: "chip ok" }, "built in, research service ready")
       : h("span", { class: "chip bad" }, s.clavis.error || "not reachable"),
-      h("div", { class: "small soft" }, "Othello reads pages and searches only through Clavis, which Othello starts itself. Clavis honours each site's robots.txt, waits between requests to a site, and finds other outlets' reports of an event through GDELT, Wikipedia's Current events pages and the outlets' own news sitemaps."),
       gdeltLine(s.clavis.gdelt_files)),
-    h("div", { class: "row" }, h("button", { class: "primary", onclick: () => run("/api/collect", {}) }, "Collect headlines"),
-      h("button", { onclick: () => run("/api/overlaps", {}) }, "Find events several outlets report"),
-      h("button", { onclick: async () => { const r = await api("/api/handover", {}); say(jobEl, `Sent ${r.events} events to Stage 2.`); } }, "Send events to Stage 2")),
     h("h2", {}, "Sources"),
-    h("table", {}, h("tr", {}, h("th", {}, "Name"), h("th", {}, "Kind"), h("th", {}, "Address or search"), h("th", {}, "Last run"), h("th")),
+    s.sources.length ? h("table", {}, h("tr", {}, h("th", {}, "Name"), h("th", {}, "Kind"), h("th", {}, "Address or search"), h("th", {}, "Last run"), h("th")),
       s.sources.map(x => h("tr", {}, h("td", {}, x.name), h("td", {}, x.kind === "rss" ? "Feed" : "GDELT"),
-        h("td", { class: "small" }, x.url ? link(x.url) : x.query), h("td", { class: "small" + (String(x.last_status || "").startsWith("error") ? " status bad" : "") }, x.last_status || "never"),
-        h("td", {}, h("button", { onclick: async () => { await api("/api/sources/remove", { id: x.id }); draw(); } }, "Remove"))))),
+        h("td", { class: "small" }, x.url ? link(x.url) : x.query),
+        h("td", { class: "small" + (String(x.last_status || "").startsWith("error") ? " status bad" : "") }, x.last_status || "never",
+          x.last_run ? h("div", { class: "soft" }, short(x.last_run)) : null),
+        h("td", { class: "fit" }, h("button", { onclick: async () => { await api("/api/sources/remove", { id: x.id }); draw(); } }, "Remove")))))
+      : h("p", { class: "soft" }, "No sources yet. Add a news feed below."),
     h("div", { class: "panel" }, h("h3", {}, "Add a news feed"), h("div", { class: "row" }, name, url,
       h("button", { onclick: async () => { try { await api("/api/sources", { kind: "rss", name: name.value, url: url.value }); draw(); } catch (e) { say(jobEl, e.message, true); } } }, "Add")),
-      h("div", { class: "small soft" }, "Adding a feed lets Stage 1 contact that one site. Nothing else is opened to it.")),
+      h("div", { class: "small soft" }, "The name you give is the name Othello shows for this outlet. Adding a feed lets Stage 1 contact that one site; nothing else is opened to it.")),
     h("div", { class: "panel" }, h("h3", {}, "Add a GDELT search"), h("div", { class: "row" }, gq,
       h("button", { onclick: async () => { try { await api("/api/sources", { kind: "gdelt", query: gq.value }); draw(); } catch (e) { say(jobEl, e.message, true); } } }, "Add"))),
     h("div", { class: "small soft" }, "Stage 1 may contact: " + s.allowed.join(", ")));
@@ -71,24 +143,40 @@ async function sources() {
 // ---------------------------------------------------------------- events
 async function events() {
   const { events } = await api("/api/events");
-  if (!events.length) return fill(view, h("p", { class: "soft" }, "No events yet. Collect headlines, then press “Find events several outlets report”."));
-  fill(view, events.map(eventCard));
+  if (!events.length) return fill(view, h("p", { class: "soft" }, "No events yet. Use steps 1 and 2 above: collect headlines, then find events."));
+  fill(view, h("p", { class: "small soft" }, `${plural(events.length, "event")}, newest first (by each story's latest report). `
+    + "The number on each card is how many different outlets published the story."), events.map(eventCard));
+  if (focusEvent) {
+    const el = document.getElementById("ev-" + focusEvent);
+    focusEvent = null;
+    if (el) el.scrollIntoView({ block: "start" });
+  }
 }
 
 function eventCard(e) {
-  const outlets = [...new Set(e.articles.map(a => a.outlet))];
-  const comp = e.comparison;
+  const comp = e.comparison, j = S && S.jobs.current;
+  const mine = j && j.event_id === e.id, busy = !!j;
+  const wait = busy ? `Wait for “${j.name}” to finish` : null;
   const byOutlet = {};
   for (const c of e.claims) (byOutlet[c.outlet] = byOutlet[c.outlet] || []).push(c);
-  return h("div", { class: "panel" },
-    h("div", { class: "row" }, h("h2", { class: "grow" }, e.title),
-      h("button", { class: "primary", onclick: () => run("/api/research", { event_id: e.id }) }, e.researched_at ? "Research again" : "Research through Clavis"),
-      e.claims.length ? h("button", { onclick: () => run("/api/compare", { event_id: e.id }) }, "Compare again") : null),
-    h("div", { class: "small soft" }, `${outlets.length} outlets · ${e.articles.length} articles · ${e.researched_at ? "researched " + when(e.researched_at) : "not researched yet"}`),
+  const when2 = e.first_seen && e.last_seen && e.first_seen !== e.last_seen
+    ? `First reported ${short(e.first_seen, true)}, latest ${short(e.last_seen, true)}` : e.first_seen ? `Reported ${short(e.first_seen, true)}` : "No times given";
+  return h("div", { class: "panel", id: "ev-" + e.id },
+    h("div", { class: "event-head" },
+      h("div", { class: "count", title: "Different outlets that published this story" }, h("strong", {}, e.outlet_count), h("span", {}, e.outlet_count === 1 ? "outlet" : "outlets")),
+      h("div", { class: "grow" }, h("h2", {}, e.title),
+        h("div", {}, e.outlets.map(o => h("span", { class: "chip", title: o.domain }, outletName(o)))),
+        e.found_outlets ? h("div", { class: "small" }, `Clavis's news search found ${plural(e.found_outlets, "more outlet")} with a report that may be this story (see “Other reports found”).`) : null,
+        h("div", { class: "small soft" }, `${when2} · ${plural(e.articles.length, "article")} · `,
+          mine ? h("span", { class: "chip now" }, "Researching now") : e.researched_at ? "researched " + short(e.researched_at) : "not researched yet")),
+      mine ? null : h("div", { class: "actions" },
+        h("button", { class: e.researched_at ? null : "primary", disabled: busy || null, title: wait, onclick: () => run("/api/research", { event_id: e.id }) },
+          e.researched_at ? "Research again" : "Research through Clavis"),
+        e.claims.length && e.researched_at ? h("button", { disabled: busy || null, title: wait, onclick: () => run("/api/compare", { event_id: e.id }) }, "Compare again") : null)),
     comp ? comparison(comp, e) : null,
     h("details", {}, h("summary", {}, "Articles and how each was read"),
       h("table", {}, e.articles.map(a => h("tr", {},
-        h("td", {}, h("span", { class: "chip" }, a.outlet), a.role === "research" ? h("span", { class: "chip" }, "found by search") : null),
+        h("td", {}, h("span", { class: "chip", title: a.outlet }, a.outlet_name || a.outlet), a.role === "research" ? h("span", { class: "chip" }, "found by search") : null),
         h("td", {}, link(a.url, a.headline), a.summary ? h("div", { class: "small soft" }, a.summary) : null,
           a.wire_credit ? h("div", { class: "small" }, "Credits a news agency: " + a.wire_credit) : null),
         h("td", { class: "small" }, when(a.published_at), h("div", { class: "soft" }, a.time_is || "")),
@@ -143,25 +231,37 @@ function addClaim(e) {
 // ---------------------------------------------------------------- outlet profiles
 async function outlets() {
   const { outlets } = await api("/api/outlets");
-  fill(view, h("p", { class: "soft small" }, "A profile builds up as events are researched. “Differs from most” counts the points where this outlet's account disagreed with most other outlets and you kept the flag. Flags a model raised that you have not looked at yet are shown as “to review” and do not count. Each is listed with the other versions so you can judge. A difference is not proof of error."),
+  if (!outlets.length) return fill(view, h("p", { class: "soft" }, "No outlets yet. They appear when headlines are collected."));
+  fill(view, h("div", { class: "lead soft small" }, "A profile builds up as events are researched. A difference from other outlets is not proof of error.",
+      h("details", { class: "help" }, h("summary", {}, "What the figures mean"),
+        h("ul", {},
+          h("li", {}, "“First to report”: events where this outlet's article has the earliest time."),
+          h("li", {}, "“Agrees”: points the comparison found reported the same way by this outlet and others."),
+          h("li", {}, "“Differs from most”: points where this outlet's account disagreed with most other outlets and you kept the flag. Flags a model raised that you have not looked at yet are shown as “to review” and do not count."),
+          h("li", {}, "Each difference is listed with the other versions, so you can judge it.")))),
     h("table", {}, h("tr", {}, ["Outlet", "Articles", "Events", "First to report", "Agrees", "Differs from most (kept)", "Read through Clavis", "Credits agencies"].map(t => h("th", {}, t))),
-      outlets.map(o => [h("tr", {}, h("td", {}, h("strong", {}, o.name || o.domain), h("div", { class: "small soft" }, o.domain), o.owner_group ? h("div", { class: "small" }, "Owner: " + o.owner_group) : null),
+      outlets.map(o => [h("tr", {}, h("td", {}, h("strong", {}, outletName(o)), o.name ? h("div", { class: "small soft" }, o.domain) : null,
+          o.owner_group ? h("div", { class: "small" }, "Owner: " + o.owner_group) : null,
+          o.notes ? h("div", { class: "small soft" }, o.notes) : null, outletEdit(o)),
         h("td", {}, o.articles), h("td", {}, o.events), h("td", {}, o.first_to_report), h("td", {}, o.agreed_points),
         h("td", {}, o.outlier_points ? h("span", { class: "chip warn" }, o.outlier_points) : "0",
           o.flags_to_review ? h("div", { class: "small" }, `${o.flags_to_review} flag(s) to review`) : null,
           o.agreement_rate !== null ? h("div", { class: "small soft" }, `agreement ${Math.round(o.agreement_rate * 100)}%${o.flags_to_review ? " before review" : ""}`) : null),
         h("td", { class: "small" }, Object.entries(o.reads).map(([k, v]) => h("div", {}, `${k}: ${v}`))),
         h("td", { class: "small" }, (o.wire_credits || []).join(", "))),
-      o.flags.length ? h("tr", {}, h("td", { colspan: 8 }, h("details", {}, h("summary", { class: "small" }, `Differences recorded for ${o.domain}`),
-        o.flags.map(f => h("div", { class: "conflict small" }, h("strong", {}, f.event + " · " + f.topic), h("div", {}, o.domain + " said: " + f.outlet_says),
-          h("div", { class: "soft" }, "Others: " + f.others_say), h("div", {}, "Status: " + f.status)))))) : null,
-      h("tr", {}, h("td", { colspan: 8 }, outletEdit(o)))])));
+      o.flags.length ? h("tr", {}, h("td", { colspan: 8 }, h("details", {}, h("summary", { class: "small" }, `Differences recorded for ${outletName(o)}`),
+        o.flags.map(f => h("div", { class: "conflict small" }, h("strong", {}, f.event + " · " + f.topic), h("div", {}, outletName(o) + " said: " + f.outlet_says),
+          h("div", { class: "soft" }, "Others: " + f.others_say), h("div", {}, "Status: " + f.status)))))) : null])));
 }
 
+// owner and notes open only when asked for, so each outlet keeps one row
 function outletEdit(o) {
   const owner = h("input", { value: o.owner_group || "", placeholder: "Owner or group (optional)" });
-  const notes = h("input", { class: "grow", value: o.notes || "", placeholder: "Your notes on this outlet" });
-  return h("div", { class: "row small" }, owner, notes, h("button", { onclick: async () => { await api("/api/outlets/update", { id: o.id, owner_group: owner.value, notes: notes.value }); say(jobEl, "Saved."); } }, "Save"));
+  const notes = h("textarea", { placeholder: "Your notes on this outlet" });
+  notes.value = o.notes || "";
+  return h("details", { class: "small" }, h("summary", {}, o.owner_group || o.notes ? "Edit owner and notes" : "Add owner and notes"),
+    h("div", { class: "panel" }, owner, notes, h("button", { onclick: async () => {
+      await api("/api/outlets/update", { id: o.id, owner_group: owner.value, notes: notes.value }); say(jobEl, "Saved."); draw(); } }, "Save")));
 }
 
 // ---------------------------------------------------------------- headlines
@@ -169,8 +269,11 @@ async function headlines() {
   const { articles } = await api("/api/articles");
   const url = h("input", { class: "grow", placeholder: "Article address" }), head = h("input", { class: "grow", placeholder: "Headline" });
   fill(view, h("div", { class: "panel row" }, url, head, h("button", { onclick: async () => { await api("/api/articles", { rows: [{ url: url.value, headline: head.value }] }); draw(); } }, "Add by hand")),
-    h("table", {}, h("tr", {}, h("th", {}, "Outlet"), h("th", {}, "Headline"), h("th", {}, "Time"), h("th", {}, "Event")),
-      articles.map(a => h("tr", {}, h("td", {}, a.outlet), h("td", {}, link(a.url, a.headline)), h("td", { class: "small" }, when(a.published_at)), h("td", {}, a.events || "")))));
+    h("table", {}, h("tr", {}, h("th", { class: "name" }, "Outlet"), h("th", {}, "Headline"), h("th", { class: "nowrap" }, "Time"), h("th", {}, "Event")),
+      articles.map(a => h("tr", {}, h("td", { class: "name", title: a.outlet }, a.outlet_name || a.outlet), h("td", {}, link(a.url, a.headline)),
+        h("td", { class: "small nowrap" }, short(a.published_at)),
+        h("td", { class: "small" }, a.event_id ? h("a", { href: "#", title: a.event_title, onclick: ev => { ev.preventDefault(); focusEvent = a.event_id; T.pick("events"); } },
+          a.event_title.length > 48 ? a.event_title.slice(0, 47).trimEnd() + "…" : a.event_title) : "")))));
 }
 
 async function record() {
@@ -179,8 +282,7 @@ async function record() {
     h("table", {}, r.entries.map(e => h("tr", {}, h("td", { class: "small" }, when(e.at)), h("td", {}, e.who), h("td", {}, e.action), h("td", { class: "small soft" }, JSON.stringify(e.details))))));
 }
 
-T.pick(T.start);
-poll();
+poll().finally(() => T.pick(T.start));   // the state first, so the first view knows what is running
 
 // GDELT's 15-minute files, kept by Clavis: what they cover, and the credit GDELT's terms ask for
 function gdeltLine(g) {

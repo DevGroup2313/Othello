@@ -34,11 +34,18 @@ or in the folder named by `--data-dir`.
 App Sandbox or a Windows AppContainer. A determined program on the same computer could ignore them. Moving each
 helper into an operating-system sandbox would be a later step.
 
-## Stage 1: news and research
+## Stage 1: news outlets
 
-1. **Collect.** Collect headlines from news feeds and from GDELT searches. Bad feeds are explained, not hidden (see
+The page shows the four steps in a bar above its tabs: Collect headlines, Find events, Research, and Send to Stage 2.
+Each step says when it last ran and what it found, and the next step is highlighted. A short line explains the page;
+"How this works" opens the full explanation. Events are listed newest first, by each story's latest report, and each
+event shows how many different outlets published it, with their names. When Clavis's news search found reports from
+other outlets that are not read into the event, the card says how many. The name you give a feed is the name shown for
+its outlet.
+
+1. **Collect headlines.** Collect headlines from news feeds and from GDELT searches. Bad feeds are explained, not hidden (see
    "The feed error" below).
-2. **Find events several outlets report.** Headlines from two or more outlets are grouped when their wording is
+2. **Find events.** Headlines from two or more outlets are grouped when their wording is
    similar and they appeared within 72 hours of each other. The grouping can be wrong, so each article has a
    "Remove from this event" button.
 3. **Research through Clavis.** Each article is read through Clavis's research service. Clavis honours robots.txt,
@@ -63,7 +70,7 @@ helper into an operating-system sandbox would be a later step.
    choice, nothing is hidden: an outlier is flagged, not removed. A flag raised by a model is shown at once as "to
    review", but it counts in the outlet's figures only after a person keeps it, because models can be wrong (see the
    live test in `v2/eval/RESULTS.md`). A difference is not proof of error.
-6. **Send events to Stage 2.**
+6. **Send to Stage 2.** The hand-over notes each event's outlet count.
 
 Every step works without a model. When no model is chosen, pages are still read and claims can be added and compared
 by hand.
