@@ -268,9 +268,19 @@ class Host:
 
         @s.route("GET", "/api/clavis")
         def clavis_status(body, q):
+            from v2.clavis import load_gdelt_choice
             c = self.clavis
+            files = c.service.STATE.get("gdelt_files") if c and c.service else None
             return {"built_in": bool(c and c.info), "url": (c.info or {}).get("url") if c else None,
-                    "window": bool(c and c.webview), "files_found": bool(c and c.available)}
+                    "window": bool(c and c.webview), "files_found": bool(c and c.available),
+                    "gdelt_choice": load_gdelt_choice(self.host_dir), "gdelt_files": files.status() if files else None}
+
+        @s.route("POST", "/api/clavis")
+        def clavis_save(body, q):
+            from v2.clavis import save_gdelt_choice
+            choice = save_gdelt_choice(self.host_dir, str(body.get("gdelt") or ""))
+            self.record.add("gdelt_files_choice", "person", choice=choice)
+            return {"gdelt_choice": choice, "note": "Takes effect when Othello next starts."}
 
         @s.route("GET", "/api/record")
         def record(body, q):
@@ -304,9 +314,9 @@ class Host:
         self.shell.serve(shell_port)
         self.gw.serve(0)
         if self.builtin_clavis:
-            from v2.clavis import BuiltInClavis, gdelt_files_setting
+            from v2.clavis import BuiltInClavis, gdelt_files_setting, load_gdelt_choice
             self.clavis = BuiltInClavis(self.data / "clavis", log=lambda m: self.record.add("clavis", "system", note=m),
-                                        gdelt_files=gdelt_files_setting())
+                                        gdelt_files=gdelt_files_setting(choice=load_gdelt_choice(self.host_dir)))
             info = self.clavis.start()
             if info:
                 self.clavis_service, self.clavis_file = info["url"], info["file"]

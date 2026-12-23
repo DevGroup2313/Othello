@@ -94,6 +94,10 @@ def build(argv=None):
     def research(body, q):
         return jobs.start(f"Research event {int(body['event_id'])}", s1.research, int(body["event_id"]))
 
+    @app.route("POST", "/api/found/read")
+    def read_found(body, q):
+        return jobs.start("Read a report found by search", s1.read_found, int(body["id"]))
+
     @app.route("GET", "/api/events")
     def events(body, q):
         import json as _json
@@ -111,7 +115,9 @@ def build(argv=None):
             comp = db.one("SELECT * FROM comparisons WHERE event_id = ?", (e["id"],))
             flags = db.all("SELECT f.*, o.domain AS outlet FROM flags f JOIN outlets o ON o.id = f.outlet_id WHERE f.event_id = ?",
                            (e["id"],))
-            out.append({**e, "articles": arts, "claims": claims, "flags": flags,
+            found = db.all("SELECT f.*, (SELECT status FROM reads r WHERE r.article_id = f.article_id ORDER BY r.id DESC LIMIT 1) "
+                           "AS read_status FROM found_reports f WHERE f.event_id = ? ORDER BY f.article_id IS NULL, f.id", (e["id"],))
+            out.append({**e, "articles": arts, "claims": claims, "flags": flags, "found": found,
                         "comparison": _json.loads(comp["result"]) if comp else None, "compared_by": comp["method"] if comp else None})
         return {"events": out}
 

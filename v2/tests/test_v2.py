@@ -517,6 +517,8 @@ def test_research_adds_other_outlets_found_by_the_news_search(tmp_path):
                 {"source": "wikipedia current events", "title": "A strike kills three", "url": "https://paper.example/x",
                  "site": "paper.example", "outlet": "The Paper", "date": "2026-12-21", "date_is": "the day Wikipedia's Current events lists it"},
                 {"source": "gdelt", "title": "Strike kills three", "url": "https://a.example/1", "site": "a.example"},
+                {"source": "gdelt files", "title": "Ataque mata a tres", "url": "https://diario.example/x", "site": "diario.example",
+                 "language": "Spanish", "matched_on": "the names GDELT found in the article", "same_headline_elsewhere": 0},
             ], "problems": {"sitemap c.example": "no news sitemap is listed in its robots.txt"},
                "credit": "The GDELT Project, https://www.gdeltproject.org/"}
 
@@ -539,8 +541,16 @@ def test_research_adds_other_outlets_found_by_the_news_search(tmp_path):
     assert sorted(exclude) == ["a.example", "b.example"] and sites == ["c.example"]    # followed outlets not in the event
     added = [r["url"] for r in db.all("SELECT a.url FROM articles a JOIN event_articles ea ON ea.article_id = a.id "
                                       "WHERE ea.event_id = ? AND ea.role = 'research'", (eid,))]
-    assert added == ["https://wire.example/1", "https://paper.example/x"]          # one per outlet; known outlets left out
-    assert out["extra_found"] == 2 and out["search_notes"] == ["sitemap c.example: no news sitemap is listed in its robots.txt"]
+    assert added[:2] == ["https://wire.example/1", "https://paper.example/x"]      # one per outlet; known outlets left out
+    assert out["extra_found"] == 3 and out["search_notes"] == ["sitemap c.example: no news sitemap is listed in its robots.txt"]
+    listed = db.all("SELECT * FROM found_reports WHERE event_id = ? ORDER BY id", (eid,))
+    assert [r["url"] for r in listed] == ["https://wire.example/1", "https://wire.example/2", "https://paper.example/x",
+                                          "https://diario.example/x"]               # every report found; known urls left out
+    assert listed[3]["language"] == "Spanish" and listed[3]["matched_on"] and listed[1]["article_id"] is None
+    r = s1.read_found(listed[1]["id"])                                               # the person reads one more
+    assert r["status"] == "done"
+    assert db.one("SELECT article_id FROM found_reports WHERE id = ?", (listed[1]["id"],))["article_id"]
+    assert db.one("SELECT role FROM event_articles ea JOIN articles a ON a.id = ea.article_id WHERE a.url = 'https://wire.example/2'")["role"] == "research"
     row = db.one("SELECT a.time_is, o.name FROM articles a JOIN outlets o ON o.id = a.outlet_id WHERE a.url = 'https://paper.example/x'")
     assert row["time_is"] == "the day Wikipedia's Current events lists it" and row["name"] == "The Paper"
     assert out["credit"] == "The GDELT Project, https://www.gdeltproject.org/"     # GDELT's terms: credit and link
@@ -577,10 +587,17 @@ def test_the_host_starts_clavis_itself_and_hands_its_address_to_the_stages(tmp_p
     assert not Path(info["file"]).exists()
 
 
-def test_gdelt_files_are_on_unless_turned_off():
-    from v2.clavis import gdelt_files_setting
-    assert gdelt_files_setting({}) == {"keep_days": 4, "backfill_hours": 24.0}
-    assert gdelt_files_setting({"OTHELLO_GDELT_FILES": "0"}) is None and gdelt_files_setting({"OTHELLO_GDELT_FILES": "off"}) is None
-    assert gdelt_files_setting({"OTHELLO_GDELT_HOURS": "6"})["backfill_hours"] == 6.0
+def test_gdelt_files_follow_the_choice_in_settings(tmp_path):
+    from v2.clavis import gdelt_files_setting, load_gdelt_choice, save_gdelt_choice
+    assert load_gdelt_choice(tmp_path) == "all"                                     # the default: every language
+    assert gdelt_files_setting({}) == {"keep_days": 4, "backfill_hours": 12.0, "languages": "all"}
+    save_gdelt_choice(tmp_path, "english")
+    assert gdelt_files_setting({}, load_gdelt_choice(tmp_path))["languages"] == "english"
+    save_gdelt_choice(tmp_path, "off")
+    assert gdelt_files_setting({}, load_gdelt_choice(tmp_path)) is None
+    assert gdelt_files_setting({"OTHELLO_GDELT_FILES": "all"}, "off")["languages"] == "all"   # the environment wins
+    assert gdelt_files_setting({"OTHELLO_GDELT_FILES": "0"}, "all") is None
     assert gdelt_files_setting({"OTHELLO_GDELT_HOURS": "9999"})["backfill_hours"] == 96.0
-    assert gdelt_files_setting({"OTHELLO_GDELT_HOURS": "soon"})["backfill_hours"] == 24.0
+    assert gdelt_files_setting({"OTHELLO_GDELT_HOURS": "soon"})["backfill_hours"] == 12.0
+    with pytest.raises(ValueError):
+        save_gdelt_choice(tmp_path, "everything")

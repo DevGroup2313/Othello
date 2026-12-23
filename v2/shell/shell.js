@@ -67,12 +67,35 @@ async function drawSettings() {
   } }, "Save");
   const engineBox = h("div", { class: "panel" }, h("h3", {}, "Built-in AI (on this computer)"), h("div", { class: "soft small" }, "Loading…"));
   drawEngine(engineBox);
+  const newsBox = h("div", { class: "panel" }, h("h3", {}, "News search (Clavis)"), h("div", { class: "soft small" }, "Loading…"));
+  drawNews(newsBox);
   fill(el, h("h1", {}, "Settings"),
     h("p", { class: "soft" }, "Each task can use a different model. Stages never see API keys: they ask Othello for a task and Othello uses the model chosen here. The model tests (see the README) say which is the smallest that does each task well."),
     h("div", { class: "panel" }, h("table", {}, h("tr", {}, h("th", {}, "Task"), h("th", {}, "Model from"), h("th", {}, "Model")), rows)),
     h("div", { class: "panel" }, h("h3", {}, "Connections"), h("label", {}, "Ollama address"), ollama,
       h("label", {}, "OpenAI-compatible address"), compat, h("h3", {}, "Keys (kept encrypted on this computer)"), akey, okey),
-    save, msg, engineBox);
+    save, msg, engineBox, newsBox);
+}
+
+// Clavis, built in: GDELT's 15-minute files (what they cover, the choice, and the credit GDELT's terms ask for)
+async function drawNews(box) {
+  let st;
+  try { st = await api("/api/clavis"); } catch (e) { return fill(box, h("h3", {}, "News search (Clavis)"), h("div", { class: "status bad" }, e.message)); }
+  const g = st.gdelt_files;
+  const when = t => (t || "").slice(0, 16).replace("T", " ");
+  const msg = h("div", { class: "status hidden" });
+  const choices = [["all", "English and other languages (about 9 MB every 15 minutes while Othello is open)"],
+    ["english", "English only (about 4 MB every 15 minutes)"], ["off", "Off (GDELT's search service and the other sources only)"]];
+  const radios = choices.map(([v, t]) => h("label", { class: "row" },
+    h("input", { type: "radio", name: "gdelt", value: v, checked: st.gdelt_choice === v || null,
+      onchange: async () => { try { const r = await api("/api/clavis", { gdelt: v }); say(msg, "Saved. " + r.note); } catch (e) { say(msg, e.message, true); } } }), t));
+  fill(box, h("h3", {}, "News search (Clavis)"),
+    h("div", { class: "small soft" }, st.built_in ? "Clavis is built in and running." : "Clavis is not running: its files may be missing (git submodule update --init)."),
+    h("p", { class: "small" }, "To find other outlets' reports of an event, Clavis keeps GDELT's 15-minute files of the articles it saw: only each article's address, outlet, headline, time, language and the names found in it, for 4 days. On first start it fills the last 12 hours."),
+    g ? h("div", { class: "small" }, g.articles ? `Kept now: ${g.articles.toLocaleString()} articles from ${g.outlets.toLocaleString()} outlets in ${g.languages} language${g.languages === 1 ? "" : "s"}, ${when(g.from)} to ${when(g.to)} UTC.` : "Downloading the first files…",
+      g.last_problem ? h("div", { class: "status bad" }, "Last problem: " + g.last_problem) : null) : h("div", { class: "small soft" }, "GDELT's files are off."),
+    radios, msg,
+    h("div", { class: "small soft" }, "Data: ", link("https://www.gdeltproject.org/", "The GDELT Project"), "."));
 }
 
 async function drawEngine(box) {

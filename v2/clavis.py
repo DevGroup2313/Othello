@@ -7,9 +7,10 @@ it loads two files from that folder.
 
 - platforms/desktop/service.py: search, news search, reading a page (robots.txt honoured), on 127.0.0.1 with a key.
   Othello also turns on its index of GDELT's 15-minute files (credited to The GDELT Project,
-  https://www.gdeltproject.org/): about 4 MB downloaded every 15 minutes while Othello is open, the last 24 hours
-  filled at first, 4 days kept, only each article's address, outlet, title and time. OTHELLO_GDELT_FILES=0 turns it
-  off.
+  https://www.gdeltproject.org/), in English and other languages by default: about 9 MB downloaded every 15 minutes
+  while Othello is open (4 MB in English only), the last 12 hours filled at first, 4 days kept, only each article's
+  address, outlet, title, time, language and the names GDELT found in it. Settings chooses all languages, English
+  only, or off.
 - platforms/desktop/research.py: the research window, where a person browses X or TikTok themselves, signed in with
   their own account, and presses "Save to Othello" on the posts they choose.
 
@@ -21,6 +22,7 @@ Othello's browser storage, beside the main window's.
 from __future__ import annotations
 
 import importlib.util
+import json
 import os
 import sys
 import threading
@@ -123,13 +125,38 @@ class BuiltInClavis:
                 pass
 
 
-def gdelt_files_setting(env=None) -> dict | None:
-    """GDELT's 15-minute files: on unless OTHELLO_GDELT_FILES=0; OTHELLO_GDELT_HOURS sets how far back to fill."""
+GDELT_CHOICES = ("all", "english", "off")
+
+
+def load_gdelt_choice(host_dir: Path) -> str:
+    """The person's choice in Settings: "all" (English and other languages, the default), "english" or "off"."""
+    try:
+        choice = json.loads((Path(host_dir) / "clavis.json").read_text()).get("gdelt", "all")
+    except (OSError, ValueError, AttributeError):
+        choice = "all"
+    return choice if choice in GDELT_CHOICES else "all"
+
+
+def save_gdelt_choice(host_dir: Path, choice: str) -> str:
+    if choice not in GDELT_CHOICES:
+        raise ValueError("choose all, english or off")
+    (Path(host_dir) / "clavis.json").write_text(json.dumps({"gdelt": choice}))
+    return choice
+
+
+def gdelt_files_setting(env=None, choice: str = "all") -> dict | None:
+    """GDELT's 15-minute files: the choice in Settings, unless OTHELLO_GDELT_FILES says otherwise (0 or off, english,
+    all). OTHELLO_GDELT_HOURS sets how far back the first start fills (12 by default, 96 at most)."""
     env = os.environ if env is None else env
-    if str(env.get("OTHELLO_GDELT_FILES", "1")).strip().lower() in ("0", "no", "off", "false"):
+    given = str(env.get("OTHELLO_GDELT_FILES", "")).strip().lower()
+    if given in ("0", "no", "off", "false"):
+        choice = "off"
+    elif given in ("english", "all"):
+        choice = given
+    if choice == "off":
         return None
     try:
-        hours = max(0.0, min(96.0, float(env.get("OTHELLO_GDELT_HOURS") or 24)))
+        hours = max(0.0, min(96.0, float(env.get("OTHELLO_GDELT_HOURS") or 12)))
     except ValueError:
-        hours = 24.0
-    return {"keep_days": 4, "backfill_hours": hours}
+        hours = 12.0
+    return {"keep_days": 4, "backfill_hours": hours, "languages": "all" if choice == "all" else "english"}

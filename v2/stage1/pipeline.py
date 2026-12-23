@@ -23,7 +23,8 @@ from .store import Store, now
 
 OVERLAP_THRESHOLD = 0.30
 OVERLAP_HOURS = 72
-EXTRA_SOURCES = 4   # more sources read per event, found through Clavis's search
+EXTRA_SOURCES = 4   # more sources read automatically per event (each read costs a model call); all found are listed
+FOUND_PER_QUERY = 50   # reports asked of Clavis's news search per query (it answers up to twice as many)
 
 
 def domain_of(url: str) -> str:
@@ -70,10 +71,10 @@ class Stage1:
                     records = [{"url": r["url"], "headline": r["headline"], "published_at": r["published_at"],
                                 "time_is": r["time_source"], "outlet_name": r.get("outlet_name"), "language": r.get("language")}
                                for r in result.records]
-                else:   # a GDELT search, asked through Clavis
-                    found = self.clavis.search(src["query"], ["gdelt"], 50)
-                    if found.get("problems", {}).get("gdelt"):
-                        raise RuntimeError("GDELT: " + found["problems"]["gdelt"])
+                else:   # a GDELT search, asked through Clavis: its kept 15-minute files first, then GDELT's search
+                    found = self.clavis.search(src["query"], ["gdelt_files", "gdelt"], 50)
+                    if not found.get("results") and found.get("problems"):
+                        raise RuntimeError("GDELT: " + "; ".join(f"{k}: {v}" for k, v in found["problems"].items()))
                     records = [{"url": r["url"], "headline": r["title"], "published_at": r.get("date"),
                                 "time_is": "first seen by GDELT", "outlet_name": r.get("site"), "language": r.get("language")}
                                for r in found.get("results", []) if r.get("url") and r.get("title")]
@@ -240,10 +241,10 @@ class Stage1:
                 "SELECT DISTINCT o.domain FROM outlets o JOIN articles a ON a.outlet_id = o.id WHERE a.origin = 'feed'")]
             sites = [d for d in followed if d not in in_event][:12]
             outlets = set(in_event)
-            found = []
+            found, listed = [], []
             for i, query in enumerate(queries):
                 try:
-                    res = self.clavis.news(query, start, end, sites if i == 0 else None, in_event, None, 10)
+                    res = self.clavis.news(query, start, end, sites if i == 0 else None, in_event, None, FOUND_PER_QUERY)
                 except ServiceError as e:
                     if "not found" not in str(e):
                         raise
@@ -257,10 +258,20 @@ class Stage1:
                         out["search_notes"].append(note)
                 for r in res.get("results", []):
                     d = domain_of(r.get("url") or "")
-                    if r.get("url") and r["url"] not in known and d and d not in outlets and r.get("source") != "wikipedia":
+                    if not r.get("url") or r["url"] in known or not d or r.get("source") == "wikipedia":
+                        continue
+                    known.add(r["url"])
+                    listed.append(r)       # every report found is listed for the person
+                    if d not in outlets:
                         found.append(r)
-                        known.add(r["url"])
-                        outlets.add(d)     # one report per outlet: more voices, not more of one voice
+                        outlets.add(d)     # read automatically: one report per outlet, more voices, not more of one
+            for r in listed:
+                self.db.run("INSERT OR IGNORE INTO found_reports (event_id, url, title, site, date, date_is, source, language, "
+                            "matched_on, copies, credit, found_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                            (event_id, r["url"], r.get("title"), r.get("site") or domain_of(r["url"]), r.get("date"),
+                             r.get("date_is"), r.get("source"), r.get("language"), r.get("matched_on"),
+                             r.get("same_headline_elsewhere"), r.get("credit"), now()))
+            out["listed"] = len(listed)
             for r in found[:extra]:
                 aid, _ = self.db.add_article(url=r["url"], headline=r.get("title") or r["url"], domain=domain_of(r["url"]),
                                              outlet_name=r.get("outlet") or r.get("site"), published_at=r.get("date"),
@@ -271,6 +282,7 @@ class Stage1:
                 a = self.db.one("SELECT * FROM articles WHERE id = ?", (aid,))
                 self.progress(len(arts) + out["extra_found"], len(arts) + extra, f"Reading {domain_of(a['url'])} (found by search)")
                 r2 = self.read_article(event_id, a)
+                self.db.run("UPDATE found_reports SET article_id = ? WHERE event_id = ? AND url = ?", (aid, event_id, r["url"]))
                 out["extra_found"] += 1
                 out["read" if r2["status"] == "done" else r2["status"]] += 1
             out["window"] = {"from": start, "to": end}
@@ -282,6 +294,24 @@ class Stage1:
                         conflicts=len(comparison.get("conflicts", [])))
         out["comparison"] = comparison
         return out
+
+    def read_found(self, found_id: int) -> dict:
+        """A person chooses one more of the reports found: it joins the event, is read through Clavis, and the
+        outlets are compared again."""
+        f = self.db.one("SELECT * FROM found_reports WHERE id = ?", (found_id,))
+        if not f:
+            raise ValueError("that report is not in the list")
+        aid, _ = self.db.add_article(url=f["url"], headline=f["title"] or f["url"], domain=domain_of(f["url"]),
+                                     outlet_name=f["site"], published_at=f["date"], time_is=f["date_is"] or "search",
+                                     language=f["language"], source_id=None, origin="research")
+        self.db.run("INSERT OR IGNORE INTO event_articles (event_id, article_id, role) VALUES (?, ?, 'research')",
+                    (f["event_id"], aid))
+        self.db.run("UPDATE found_reports SET article_id = ? WHERE id = ?", (aid, found_id))
+        self.progress(0, 1, f"Reading {domain_of(f['url'])}")
+        r = self.read_article(f["event_id"], self.db.one("SELECT * FROM articles WHERE id = ?", (aid,)))
+        self.record.add("found_report_read", "person", event=f["event_id"], url=f["url"], status=r["status"])
+        comparison = self.compare(f["event_id"])
+        return {"status": r["status"], "error": r.get("error"), "conflicts": len(comparison.get("conflicts", []))}
 
     # -------------------------------------------------- comparing outlets, and the outlier flags
 

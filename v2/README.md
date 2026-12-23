@@ -40,10 +40,12 @@ helper into an operating-system sandbox would be a later step.
    similar and they appeared within 72 hours of each other. The grouping can be wrong, so each article has a
    "Remove from this event" button.
 3. **Research through Clavis.** Each article is read through Clavis's research service. Clavis honours robots.txt,
-   waits between requests to one site and keeps nothing. Clavis then looks for up to four more outlets' reports of
-   the same event, inside the event's dates (from a day before its first report to two days after its last): GDELT's
+   waits between requests to one site and keeps nothing. Clavis then looks for other outlets' reports of
+   the same event (up to 50 for each of its searches), inside the event's dates (from a day before its first report to two days after its last): GDELT's
    15-minute files kept on your computer (see below), GDELT's news search, Wikipedia's daily Current events pages (each item there names the outlets that reported it), and the
-   news sitemaps of the outlets you follow that are not in the event yet. One report per outlet is read. Anything a
+   news sitemaps of the outlets you follow that are not in the event yet. Every report found is listed under
+   "Other reports found", with its outlet, language and date. The first four from new outlets are read
+   automatically (each read uses the model once); "Read and add" reads any other. Anything a
    search could not do (for example "gdelt: HTTP 429") is shown after the run as a search note, so an empty result
    always says why. A model lists each article's claims. Only claims, quotes of at most about 25 words and links are kept:
    **article text is never stored or handed on**. Each claim is checked, and a figure or quote that is not in the
@@ -114,18 +116,29 @@ and waits out a "too many requests" answer once, for as long as the site asks, b
 
 ### GDELT's 15-minute files
 
-GDELT publishes, every 15 minutes, a file of the articles it saw: about a thousand rows, each with the article's
-address, the outlet, the time and the page title. While Othello is open, Clavis downloads each new file (about 4 MB,
-so roughly 400 MB a day), checks it against the checksum GDELT publishes, and keeps only the address, outlet, title
-and time of each article (about 2 MB an hour), for 4 days. On first start it fills the last 24 hours, one file at a
-time. The news search looks here first, with no request to anyone, so it still works when GDELT's search service
+GDELT publishes, every 15 minutes, a file of the articles it saw in English: about a thousand rows, each with the
+article's address, the outlet, the time and the page title. A second file lists news in other languages (about 1,350
+articles from some 250 outlets in each file): each headline stays in its own language, and GDELT lists the people,
+places and organisations named in the article in English. While Othello is open, Clavis downloads each new file
+(about 4 MB for English and 5 MB for other languages, so roughly 900 MB a day for both), checks it against the
+checksum GDELT publishes, and keeps only each article's address, outlet, title, time, language and those names
+(about 4 MB an hour for both), for 4 days. On first start it fills the last 12 hours, one file at a time.
+Settings, "News search (Clavis)", chooses all languages (the default), English only, or off; the choice takes effect
+when Othello next starts.
+
+An article in another language is found when its headline and names share at least two of the search's words, and
+most of them, and at least one shared name is uncommon in those days (so "Russia" or "United States" alone never
+match). Such a match is less certain than an English headline, so the list says the language and that it matched on
+names. In a test on 23 December 2026, 90 minutes of files gave 10,526 articles from 1,914 outlets in 51 languages;
+a story about SpaceX found 77 outlets, including reports in Greek and French. Translation of the articles is not
+done: GDELT's names are used only to find them. The news search looks here first, with no request to anyone, so it still works when GDELT's search service
 refuses a busy shared address. Distinct headlines come before copies of one agency story, and each find says how many
 other outlets carried the same headline.
 
 GDELT's terms allow "unlimited and unrestricted use" of its data with "a citation to the GDELT Project and a link"
 (gdeltproject.org/about.html). Othello shows "The GDELT Project" with its link on Stage 1, and after any research that
-used GDELT's data. To turn the files off, start Othello with `OTHELLO_GDELT_FILES=0`; `OTHELLO_GDELT_HOURS` sets how far
-back the first start fills (24 by default, 96 at most).
+used GDELT's data, and in Settings. `OTHELLO_GDELT_FILES` (`0`, `english` or `all`) overrides the choice in Settings;
+`OTHELLO_GDELT_HOURS` sets how far back the first start fills (12 by default, 96 at most).
 
 **Why this was added.** From the cloud computer used to build Othello, GDELT's search and Wikipedia's API refused
 almost every request (429, "too many requests"), because that computer's internet address is shared with many other
@@ -134,7 +147,8 @@ users; Wikimedia's own limiter said so in its replies. Nothing was done to hide 
 hour found 4 other outlets (The Boston Globe, Vibe, the Pasadena Star-News, the Hexham Courant) where it had always
 found none. Three pages from one newspaper group gave almost no text (probably a consent page); Clavis reports that
 and does not work around it. On your own computer, whose address is not shared, GDELT's search and Wikipedia should
-also answer; that is still to be confirmed.
+also answer; that is still to be confirmed. A later run on 23 December 2026, on a story from that hour, listed 43
+reports from 43 outlets; most were one agency's story printed by many local papers, which the list marks.
 
 The research window for X and TikTok opens inside Othello's own window system, so your sign-ins are kept in
 Othello's browser storage, beside the main window's. It is not available when Othello runs in a web browser

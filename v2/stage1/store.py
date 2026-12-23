@@ -33,6 +33,9 @@ CREATE TABLE IF NOT EXISTS comparisons (event_id INTEGER PRIMARY KEY REFERENCES 
 CREATE TABLE IF NOT EXISTS flags (id INTEGER PRIMARY KEY, event_id INTEGER NOT NULL REFERENCES events(id) ON DELETE CASCADE,
   outlet_id INTEGER NOT NULL REFERENCES outlets(id), topic TEXT NOT NULL, outlet_says TEXT, others_say TEXT,
   status TEXT NOT NULL DEFAULT 'open', created_at TEXT NOT NULL, decided_by TEXT);
+CREATE TABLE IF NOT EXISTS found_reports (id INTEGER PRIMARY KEY, event_id INTEGER NOT NULL REFERENCES events(id) ON DELETE CASCADE,
+  url TEXT NOT NULL, title TEXT, site TEXT, date TEXT, date_is TEXT, source TEXT, language TEXT, matched_on TEXT,
+  copies INTEGER, credit TEXT, article_id INTEGER, found_at TEXT NOT NULL, UNIQUE (event_id, url));
 """
 
 

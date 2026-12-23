@@ -34,7 +34,7 @@ async function poll() {
 function summary(r) {
   if (!r || typeof r !== "object") return "";
   const parts = [];
-  for (const k of ["new", "seen", "events", "read", "refused", "failed", "extra_found"]) if (k in r) parts.push(`${k.replace("_", " ")}: ${r[k]}`);
+  for (const k of ["new", "seen", "events", "read", "refused", "failed", "extra_found", "listed"]) if (k in r) parts.push(`${k.replace("_", " ")}: ${r[k]}`);
   if (r.errors && r.errors.length) parts.push("problems: " + r.errors.map(e => typeof e === "string" ? e : `${e.source}: ${e.error}`).join("; "));
   if (r.window) parts.push(`searched ${r.window.from} to ${r.window.to}`);
   if (r.search_notes && r.search_notes.length) parts.push("search notes: " + r.search_notes.join("; "));
@@ -95,6 +95,7 @@ function eventCard(e) {
         h("td", { class: "small" }, readChip(a.read_status), a.read_note ? h("div", { class: "soft" }, a.read_note) : null),
         h("td", {}, h("button", { class: "small", title: "This article is about something else",
           onclick: async () => { await api("/api/events/remove-article", { event_id: e.id, article_id: a.id }); draw(); } }, "Remove from this event")))))),
+    foundList(e),
     h("details", {}, h("summary", {}, `Claims by outlet (${e.claims.length})`),
       Object.entries(byOutlet).map(([o, cs]) => h("div", {}, h("h3", {}, o),
         h("ul", {}, cs.map(c => h("li", {}, c.text, c.number ? h("span", { class: "chip" }, c.number) : null,
@@ -188,4 +189,24 @@ function gdeltLine(g) {
   const what = g.articles ? `${g.articles.toLocaleString()} articles kept, ${when(g.from)} to ${when(g.to)} UTC` : "being downloaded, none kept yet";
   return h("div", { class: "small soft" }, `GDELT's 15-minute files: ${what}${g.last_problem ? " (last problem: " + g.last_problem + ")" : ""}. Data: `,
     link("https://www.gdeltproject.org/", "The GDELT Project"), ".");
+}
+
+// every report Clavis's news search found for an event: the first few are read automatically, the person may read more
+function foundList(e) {
+  const f = e.found || [];
+  if (!f.length) return null;
+  const outlets = new Set(f.map(r => r.site)).size;
+  const langs = new Set(f.map(r => r.language || "English")).size;
+  const gdelt = f.some(r => r.credit);
+  return h("details", {}, h("summary", {}, `Other reports found (${f.length} from ${outlets} outlets, ${langs} language${langs === 1 ? "" : "s"})`),
+    h("p", { class: "small soft" }, "Found by Clavis's news search inside the event's dates. The first few from new outlets are read automatically; press “Read and add” to read another. A headline in another language was matched on the names GDELT found in the article, so check that it is about this event."),
+    h("table", {}, f.map(r => h("tr", {},
+      h("td", {}, h("span", { class: "chip" }, r.site), r.language && r.language !== "English" ? h("span", { class: "chip" }, r.language) : null),
+      h("td", {}, link(r.url, r.title || r.url),
+        r.copies ? h("div", { class: "small soft" }, `The same headline at ${r.copies} other outlet${r.copies === 1 ? "" : "s"} (often one agency's story)`) : null,
+        r.matched_on ? h("div", { class: "small soft" }, "Matched on " + r.matched_on) : null),
+      h("td", { class: "small" }, when(r.date), h("div", { class: "soft" }, r.date_is || ""), h("div", { class: "soft" }, r.source || "")),
+      h("td", { class: "fit" }, r.article_id ? readChip(r.read_status)
+        : h("button", { class: "small", onclick: () => run("/api/found/read", { id: r.id }) }, "Read and add"))))),
+    gdelt ? h("p", { class: "small soft" }, "Some reports found through ", link("https://www.gdeltproject.org/", "The GDELT Project"), ".") : null);
 }
