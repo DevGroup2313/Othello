@@ -112,7 +112,7 @@ async function sources() {
       gdeltLine(s.clavis.gdelt_files)),
     h("h2", {}, "Sources"),
     s.sources.length ? h("table", {}, h("tr", {}, h("th", {}, "Name"), h("th", {}, "Kind"), h("th", {}, "Address or search"), h("th", {}, "Last run"), h("th")),
-      s.sources.map(x => h("tr", {}, h("td", {}, x.name), h("td", {}, x.kind === "rss" ? "Feed" : "GDELT"),
+      s.sources.map(x => h("tr", {}, h("td", { class: "name" }, x.name), h("td", { class: "fit" }, x.kind === "rss" ? "Feed" : "GDELT"),
         h("td", { class: "small" }, x.url ? link(x.url) : x.query,
           x.feed_url && x.feed_url !== x.url ? h("div", { class: "soft" }, "Reads ", link(x.feed_url), ` (${x.feed_how})`) : null),
         h("td", { class: "small" + (String(x.last_status || "").startsWith("error") ? " status bad" : "") }, x.last_status || "never",
