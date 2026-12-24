@@ -8,6 +8,7 @@ import sys
 import urllib.parse
 from pathlib import Path
 
+from ..common import settings as stage_settings
 from ..common.helper import Jobs, serve_forever, setup
 from .core import PLATFORMS, Stage2
 
@@ -42,7 +43,11 @@ def build(argv=None):
         inbox = s2.inbox()
         return {"jobs": jobs.state(), "clavis": clavis_state, "inbox": {"missing": inbox.get("missing", False),
                 "made_at": inbox.get("made_at"), "events": len(inbox["events"])}, "allowed": sorted(sb.allow),
-                "handover": s2.handover_state(), "platforms": [[k, PLATFORMS[k]] for k in SEARCH]}
+                "handover": s2.handover_state(), "platforms": [[k, PLATFORMS[k]] for k in shown()]}
+
+    def shown() -> list[str]:
+        """The platforms an admin chose to show in step 2 (Settings, 2 · Social media)."""
+        return [k for k in stage_settings.read(models, "stage2")["platforms"] if k in SEARCH]
 
     @app.route("GET", "/api/events")
     def events(body, q):
@@ -63,6 +68,9 @@ def build(argv=None):
         words = " ".join(str(body.get("words") or "").split())[:200]
         if site not in SEARCH or not words:
             raise ValueError("Choose a platform and give search words")
+        if site not in shown():
+            raise ValueError(f"An admin has turned off {PLATFORMS[site]} in Settings (2 · Social media). "
+                             "A post from it can still be added by hand with its link.")
         event_id = int(body["event_id"])
         event = s2.event(event_id)
         url = SEARCH[site].format(q=urllib.parse.quote(words))

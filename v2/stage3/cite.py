@@ -29,7 +29,8 @@ DESCRIPTIONS = {"x": "Post", "tiktok": "Video", "youtube": "Video", "instagram":
                 "reddit": "Online forum post"}
 SITES = {"x": "X", "tiktok": "TikTok", "youtube": "YouTube", "instagram": "Instagram", "facebook": "Facebook",
          "reddit": "Reddit"}
-LONG_QUOTE = 25   # words: quotes from other people's work stay short
+LONG_QUOTE = 25      # words: quotes from other people's work stay short (an admin can change it in Settings)
+LONG_SENTENCE = 35   # words: a longer sentence is marked as perhaps easier to read as two (also in Settings)
 
 MARK = re.compile(r"\[(\d+(?:\s*[,;–-]\s*\d+)*)\]")
 MARKS = re.compile(r"\[\d+(?:\s*[,;–-]\s*\d+)*\](?:\s*\[\d+(?:\s*[,;–-]\s*\d+)*\])*")
@@ -289,7 +290,7 @@ def source_text(src: dict) -> str:
     return " ".join(parts)
 
 
-def citation_check(body: str, sources: list[dict]) -> dict:
+def citation_check(body: str, sources: list[dict], long_quote: int = LONG_QUOTE) -> dict:
     """Checks a draft against the sources chosen for it. Errors must be fixed before the draft can be marked as checked;
     warnings ask for a person's judgement; notes are for information."""
     chosen = {s["n"]: s for s in sources if not s.get("removed")}
@@ -320,9 +321,9 @@ def citation_check(body: str, sources: list[dict]) -> dict:
                 elif n not in chosen:
                     errors.append({"type": "unknown_source", "text": f"[{n}] is not one of your sources (in “{short}”)."})
             for q in QUOTE.findall(bare):
-                if len(q.split()) > LONG_QUOTE:
+                if len(q.split()) > long_quote:
                     warnings.append({"type": "long_quote", "text": f"A quote of {len(q.split())} words: quotes from "
-                                     f"other people's work should stay short, about {LONG_QUOTE} words at most (“{q[:50]}…”)."})
+                                     f"other people's work should stay short, about {long_quote} words at most (“{q[:50]}…”)."})
             if not nums:
                 if exempt or bare.endswith("?"):
                     n_sentences -= 1        # an open question needs no source, so it is not counted
@@ -365,7 +366,7 @@ ABBREVIATIONS = ("e.g.", "i.e.", "etc.", "vs.", "approx.", "mr.", "mrs.", "ms.",
 KEEP_DOUBLED = {"had", "that"}
 
 
-def writing_rules(body: str) -> list[dict]:
+def writing_rules(body: str, long_sentence: int = LONG_SENTENCE) -> list[dict]:
     """Quick checks that need no model: doubled words, stray spaces, a missing capital, very long sentences.
     Each suggestion carries the exact words and where they start, so the page can put the change in."""
     text = body or ""
@@ -393,7 +394,7 @@ def writing_rules(body: str) -> list[dict]:
     for line in text.split("\n"):
         for s in sentences(line):
             n = len(MARK.sub("", s).split())
-            if n > 35:
+            if n > long_sentence:
                 add("long sentence", text.find(s, pos), s[:60], None, f"A long sentence ({n} words): it may read more "
                     "easily as two.")
         pos += len(line) + 1

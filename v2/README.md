@@ -2,7 +2,8 @@
 
 Othello v2 is a rebuild with an HTML base. Each pipeline stage runs in its own sandbox. It now contains Stage 1
 (news outlets), Stage 2 (social media) and Stage 3 (review and writing). Stage 3 takes the place of v1's "Review
-and writing" stage; publishing still happens outside Othello, as in v1. Everyone signs in when Othello opens.
+and writing" stage; publishing still happens outside Othello, as in v1. Everyone signs in when Othello opens. Settings chooses models for the whole pipeline or for one stage, holds each stage's own settings, and takes model
+files you add.
 
 To try it, download the test build for your computer from the repository's Releases page (a pre-release named
 "Othello v2 … (test build)"); see "The installable app" below. To start it from the repository folder instead
@@ -31,7 +32,8 @@ or in the folder named by `--data-dir`.
   read-only, to `stage2/inbox/stage1.json` and `stage3/inbox/stage1.json`. Stage 2's hand-over is copied the same
   way to `stage3/inbox/stage2.json`.
 * Stages **never see API keys**. They ask the host for a task (for example "extract"), and the host uses the model
-  chosen for that task in Settings. The host records which stage asked for each model call.
+  chosen for that task in Settings. The host records which stage asked for each model call. A stage also asks the
+  host for its own settings (see "Settings" below), and it is given only its own.
 * Each stage keeps its own **record**. It is a chained log, so a changed or deleted line is noticed.
 
 ## Signing in
@@ -54,6 +56,55 @@ cannot change Settings. Anyone can change their own password there.
 App Sandbox or a Windows AppContainer. A determined program on the same computer could ignore them. Moving each
 helper into an operating-system sandbox would be a later step.
 
+## Settings
+
+Settings has a tab for the whole pipeline, one for each stage, one for the models on this computer, and one for
+accounts. Everyone can see Settings; only an admin can change them, and the host refuses anyone else. Every save is
+in the host's record, with who made it.
+
+* **Whole pipeline.** One model for text tasks and one for picture tasks (Stage 2's, which can be given screenshots).
+  Every task follows these unless its stage gives it its own model. "Apply to every stage" saves them; ticking "Also
+  replace the stages' own choices" puts every task back on the pipeline's models. A table shows which stages have
+  their own choices. Connections (Ollama, an OpenAI-compatible server) and keys (kept encrypted) are saved here too.
+* **Each stage's tab.** Each of the stage's tasks says "Same as the pipeline" or "Its own model". The stage's own
+  settings are below it. Each starts at the value chosen in testing, and has a range:
+
+  | Stage | Setting | Tested value | Allowed |
+  |---|---|---|---|
+  | 1 | Extra sources read per event (each one costs a model call) | 4 | 0 to 12 |
+  | 1 | Reports asked of Clavis's news search, for each search | 50 | 10 to 100 |
+  | 1 | Match reports within | 72 hours | 12 to 168 hours |
+  | 1 | How alike two headlines must be | 30% | 10% to 90% |
+  | 2 | Platforms shown in step 2 | all six | at least one |
+  | 3 | Writers may pick another model in step 3 | on | on or off |
+  | 3 | Mark sentences longer than | 35 words | 15 to 80 |
+  | 3 | Warn about quotes longer than | 25 words | 10 to 60 |
+  | 3 | First export format | Markdown | Markdown, plain text, web page |
+
+  Stage 1's limits are under "More: research limits", with "Put back the tested values". The news search choice
+  (GDELT's files) moved to Stage 1's tab. A stage asks for its settings each time it starts a piece of work, so a
+  change applies from the next one without a restart. If it cannot ask, it uses the tested values, and its record
+  says which values it used.
+* **Models on this computer.** The built-in models, with Download, as before. **Your own model files** adds a model
+  file you already have, in GGUF format (the format the built-in engine, llama.cpp, reads):
+  * Give it a name, and choose the file. In Othello's own window, "Choose a file…" opens the computer's file window
+    (pywebview's file dialog); the full path can also be typed or pasted. A model that sees pictures also needs its
+    projector file (often named `mmproj….gguf`). The context length is 8,192 tokens unless you change it.
+  * Othello reads the start of each file. It refuses a file that is not GGUF, a projector given as the model file, a
+    model given as the projector, and a context length longer than the file says the model was made for. It shows
+    the name and licence the file gives for itself, where it gives them.
+  * The file stays where it is: Othello keeps its path, size and fingerprint (SHA-256), and the record says who added
+    it. If the file moves or changes size, Othello says so and stops offering it. "Try it" loads it in the engine and
+    asks one short question. "Remove from Othello" leaves the file where it is, and is refused while Settings uses it.
+  * Once added, it appears in every model list as `builtin/<name>`, and in Stage 3's list of models to pick.
+  * **Only add files from sources you trust, and whose licence lets you use them.** The engine runs whatever model it
+    is given; Othello checks the file's form, not whether it is safe.
+* **Accounts.** As before (see "Signing in").
+
+**Not tested on a real desktop yet.** The "Choose a file…" window was checked against pywebview 6.2.1's own code,
+the version the app builds use, but not opened on a Mac or Windows computer. On Windows, pywebview opens it from the
+calling thread, and I am not certain that works there. Typing or pasting the path always works.
+
 ## Stage 1: news outlets
 
 The page shows the four steps in a bar above its tabs: Collect headlines, Find events, Research, and Send to Stage 2.
@@ -69,14 +120,14 @@ matches it to the address it was given, so the outlet's flag is still recorded f
 1. **Collect headlines.** Collect headlines from news feeds and from GDELT searches. Bad feeds are explained, not hidden (see
    "The feed error" below).
 2. **Find events.** Headlines from two or more outlets are grouped when their wording is
-   similar and they appeared within 72 hours of each other. The grouping can be wrong, so each article has a
+   similar and they appeared within 72 hours of each other (both can be changed in Settings). The grouping can be wrong, so each article has a
    "Remove from this event" button.
 3. **Research through Clavis.** Each article is read through Clavis's research service. Clavis honours robots.txt,
    waits between requests to one site and keeps nothing. Clavis then looks for other outlets' reports of
-   the same event (up to 50 for each of its searches), inside the event's dates (from a day before its first report to two days after its last): GDELT's
+   the same event (50 for each of its searches, unless Settings says otherwise), inside the event's dates (from a day before its first report to two days after its last): GDELT's
    15-minute files kept on your computer (see below), GDELT's news search, Wikipedia's daily Current events pages (each item there names the outlets that reported it), and the
    news sitemaps of the outlets you follow that are not in the event yet. Every report found is listed under
-   "Other reports found", with its outlet, language and date. The first four from new outlets are read
+   "Other reports found", with its outlet, language and date. The first four from new outlets (another number if Settings says so) are read
    automatically (each read uses the model once); "Read and add" reads any other. Anything a
    search could not do (for example "gdelt: HTTP 429") is shown after the run as a search note, so an empty result
    always says why. A model lists each article's claims. Only claims, quotes of at most about 25 words and links are kept:
@@ -106,7 +157,7 @@ Write the brief. The workspace shows what Stage 1 found in the news, so posts ca
 an event was not researched in Stage 1. The brief shows its main finding first; every other section opens on a click.
 
 Posts are **never collected by a program**. Step 2 has one button per platform: **X, TikTok, YouTube, Instagram,
-Facebook and Reddit**. Each opens that platform's own search for the event in its own research window, like a small
+Facebook and Reddit** (Settings can hide any of them; a hidden one is refused, and its posts can still be added by link). Each opens that platform's own search for the event in its own research window, like a small
 app for each platform. Opening X again reuses X's window; the others stay open. You can sign in there with your own
 account. You read and choose. When you select the words you want to keep (a caption, a comment, a transcript line) and press **Save to
 Othello**, only these are sent to Stage 2: the address, the page title, the words you selected and your note. The
@@ -159,9 +210,10 @@ Opening an event shows its workspace, with five steps above:
    link, so each article, post and video can be opened from the workspace. You can add a reporter's name or a date.
 3. **Choose what to write, and write it.** First choose a full story draft, a fact sheet, or both.
    * **Fact sheet:** a model writes it, from your chosen sources only, following your thoughts. Whoever writes picks
-     the model in this step, from the models already set up: every model Settings names for a text task, and the
-     built-in models downloaded on this computer. Left alone, it is the model Settings gives for "Stage 3: write the
-     fact sheet". An admin adds other models in Settings; the gateway refuses any model that is not set up. Any item
+     the model in this step, from the models already set up: every model Settings names for a text task, the
+     built-in models downloaded on this computer, and model files an admin added. Left alone, it is the model Settings
+     gives for "Stage 3: write the fact sheet". An admin adds other models in Settings; the gateway refuses any model
+     that is not set up. An admin can also turn picking off, and then Settings' choice is always used. Any item
      that cites a number that is not one of your sources is dropped. You can correct it afterwards.
    * **Full story draft:** you write it, typed or spoken with Handy, with your sources beside it. "Cite" puts a
      source's number where your cursor is.
@@ -175,7 +227,7 @@ Opening an event shows its workspace, with five steps above:
    sources (these must be fixed), and warns about sentences with no source, figures or quotes that are not in the
    cited sources, long quotes, social media posts stated as fact, conflicting sources stated as one, and
    single-source points not named in the sentence. Then you read the whole text yourself and mark it as checked.
-5. **Export** as Markdown, plain text or a web page, into `stage3/outbox/exports`. The export opens only once every
+5. **Export** as Markdown, plain text or a web page (the format chosen in Settings comes first), into `stage3/outbox/exports`. The export opens only once every
    text you chose to make is written and checked by you; a change after the check closes it again until you check
    once more. "Download a copy" saves one where you choose. Each export says it is a draft, who checked each part
    and when, and whether a model helped.
@@ -227,7 +279,7 @@ places and organisations named in the article in English. While Othello is open,
 (about 4 MB for English and 5 MB for other languages, so roughly 900 MB a day for both), checks it against the
 checksum GDELT publishes, and keeps only each article's address, outlet, title, time, language and those names
 (about 4 MB an hour for both), for 4 days. On first start it fills the last 12 hours, one file at a time.
-Settings, "News search (Clavis)", chooses all languages (the default), English only, or off; the choice takes effect
+Settings, on the "1 · News outlets" tab, chooses all languages (the default), English only, or off; the choice takes effect
 when Othello next starts.
 
 An article in another language is found when its headline and names share at least two of the search's words, and
@@ -313,11 +365,14 @@ instead.
 python -m pytest v2/tests
 ```
 
-Fifty-five tests run. One test covers the whole path: real helper programs, the real Clavis service, three stand-in news
+Sixty-three tests run. One test covers the whole path: real helper programs, the real Clavis service, three stand-in news
 sites and a stand-in model. It signs in, goes from collection to the Stage 2 brief, then through Stage 3 (thoughts,
 sources, fact sheet, story, checks, export), and checks the keys, the hand-over files, that no article text is
 stored and that each record names the person. `v2/tests/test_stage3.py` checks the citations, the reference list,
-the writing and citation checks, sources and labels, accounts, and Stage 2's six platforms. Others check that research adds other outlets found by the news search (one per
+the writing and citation checks, sources and labels, accounts, and Stage 2's six platforms. `v2/tests/test_settings.py` checks Settings: tasks following the pipeline or having their own model, a profile
+saved by an earlier Othello, each stage's settings and their ranges, that a stage reads only its own, and model files
+a person adds (checked, fingerprinted, run in a stand-in engine from where they are, refused while in use). Others check
+that research adds other outlets found by the news search (one per
 outlet, inside the event's dates) and that the host starts Clavis itself and removes its key file when it stops.
 Clavis's own tests run inside `vendor/clavis-othello`: `python3 -I tests/t_news.py`, `t_gdelt_files.py`, `t_service.py`,
 `t_research.py` and `t_web_get.py`.
@@ -336,5 +391,5 @@ test are in `v2/eval/RESULTS.md`.
 
 Stage 3's three tasks (the fact sheet, the story draft and the writing check) also use Qwen3 4B Instruct 2507 by
 default. They have **not** been through the model tests yet: that model was chosen because it did well on Stage 1's
-reading tasks. To use another local model today, run it with Ollama or another OpenAI-compatible server and choose it
-for a task in Settings. A Settings section for adding your own model files is planned with the Settings rework.
+reading tasks. To use another local model, add its GGUF file in Settings ("Models on this computer", "Your own model
+files"), or run it with Ollama or another OpenAI-compatible server and choose it for a task in Settings.

@@ -390,6 +390,10 @@ function writeSection() {
 // whoever writes picks the model, from the models already set up; Settings gives the default
 function modelPicker(task) {
   const eid = W.event.id, pick = ((W.picks || {})[task] || {}).model || "";
+  const label = task === "fact_sheet" ? "Model for the fact sheet:" : "Model for the story draft:";
+  if (W.settings && W.settings.writers_pick === false)   // an admin turned picking off in Settings
+    return h("div", { class: "row small picker" }, h("strong", {}, label), h("span", {}, modelName(task)),
+      h("span", { class: "soft" }, "Chosen in Settings. An admin has turned off picking another model here."));
   // the Settings choice is the first line, so it is not listed again below it (unless it is the pick itself)
   const all = (S && S.model_choices) || [], choices = all.filter(c => c.id !== modelName(task) || c.id === pick);
   const gone = pick && !all.some(c => c.id === pick);
@@ -398,8 +402,8 @@ function modelPicker(task) {
     h("option", { value: "", selected: !pick || null }, `The Settings choice: ${modelName(task)}`),
     choices.map(c => h("option", { value: c.id, selected: c.id === pick || null }, `${c.id} (${c.how})`)),
     gone ? h("option", { value: pick, selected: true }, `${pick} (not set up any more)`) : null);
-  return h("div", { class: "row small picker" }, h("strong", {}, task === "fact_sheet" ? "Model for the fact sheet:" : "Model for the story draft:"), sel,
-    h("span", { class: "soft" }, "The list holds the models already set up: those named in Settings and the built-in models downloaded on this computer. An admin adds others in Settings."));
+  return h("div", { class: "row small picker" }, h("strong", {}, label), sel,
+    h("span", { class: "soft" }, "The list holds the models already set up: those named in Settings, the built-in models downloaded on this computer, and model files an admin added. An admin adds others in Settings."));
 }
 
 function editState(doc) {
@@ -581,12 +585,18 @@ function exportSection() {
     blockers.length ? h("div", { class: "locked" }, h("div", {}, "The export opens once you have checked every text (step 4)."),
       h("ul", { class: "small" }, blockers.map(b => h("li", {}, b))), h("button", { onclick: () => go("sec-check") }, "Go to the checks")) : null,
     !docs.length || blockers.length ? null : [
-      h("div", { class: "row" }, [["md", "Markdown"], ["txt", "Plain text"], ["html", "Web page"]].map(([f, t]) => h("button", { onclick: () => doExport(f) }, `Export as ${t.toLowerCase()}`))),
+      h("div", { class: "row" }, exportOrder().map(([f, t], i) => h("button", { class: i ? null : "primary", onclick: () => doExport(f) }, `Export as ${t.toLowerCase()}`))),
       ex ? h("div", { class: "panel" }, h("div", { class: "small" }, "Saved as ", h("code", {}, ex.path)),
         h("div", { class: "row" }, h("button", { onclick: openFolder }, "Open the exports folder"), downloadLink(ex)),
         h("details", {}, h("summary", {}, "Show what was exported"), h("pre", { class: "out" }, ex.content))) : null],
     W.exports.length ? h("details", { class: "small" }, h("summary", {}, `Earlier exports (${W.exports.length})`),
       W.exports.map(x => h("div", {}, `${short(x.at)} · ${FORMAT[x.format]} · ${x.by} · ${x.file}`))) : null);
+}
+
+// the format an admin chose in Settings comes first; the others stay available
+function exportOrder() {
+  const all = [["md", "Markdown"], ["txt", "Plain text"], ["html", "Web page"]], first = (W.settings || {}).export_format;
+  return all.filter(([f]) => f === first).concat(all.filter(([f]) => f !== first));
 }
 
 function downloadLink(ex) {

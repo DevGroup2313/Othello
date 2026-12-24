@@ -8,6 +8,9 @@
   read-only, into the next stage's inbox.
 * The host keeps the API keys and runs the models. A stage asks for a task ("extract", "social_read"...);
   the host's profile decides which model does it. Stages never see a key.
+* Settings (admins only): one text model and one picture model for the whole pipeline, which every task follows
+  unless its stage gives it its own; each stage's own settings (v2/common/settings.py), which a stage asks the
+  gateway for; and model files a person adds for the built-in engine (v2/own_models.py).
 * Everyone signs in when Othello opens (v2/accounts.py). The host tells each stage who is signed in, so every
   stage's record shows who did what; stages refuse a person's actions while no one is signed in.
 """
@@ -32,9 +35,11 @@ ROOT = Path(__file__).resolve().parent
 sys.path.insert(0, str(ROOT.parent))
 
 from v2.accounts import Accounts  # noqa: E402
+from v2.common import settings as stage_settings  # noqa: E402
 from v2.common.record import Record  # noqa: E402
 from v2.common.schemas import SCHEMAS  # noqa: E402
 from v2.common.server import ApiError, App  # noqa: E402
+from v2.own_models import OwnModels  # noqa: E402
 
 STAGES = [
     {"id": "stage1", "name": "1 · News outlets", "module": "v2.stage1.helper", "clavis": True},
@@ -56,13 +61,23 @@ TASKS = {
 TEXT_TASKS = ("extract", "compare", "queries", "fact_sheet", "story_draft", "writing_check")
 # tasks where whoever writes picks the model in Stage 3, from the models already set up (Settings gives the default)
 CHOOSABLE = ("fact_sheet", "story_draft")
-DEFAULT_PROFILE = {
-    # Stage 1 tasks: the smallest open model that kept quality on real news in v2/eval/RESULTS.md. Stage 2 can be
-    # given screenshots, so it uses the model that can see pictures.
-    "models": {task: {"provider": "builtin", "model": "qwen3-4b-2507" if task in TEXT_TASKS else "qwen3-vl-4b"}
-               for task in TASKS},
-    "connections": {"ollama": "http://127.0.0.1:11434", "openai_compat": ""},
+TASK_STAGE = {t: "stage1" if t in ("extract", "compare", "queries") else "stage2" if t.startswith("social") else "stage3"
+              for t in TASKS}
+KIND = {t: "text" if t in TEXT_TASKS else "picture" for t in TASKS}   # Stage 2's tasks can be given screenshots
+PROVIDERS = ("builtin", "ollama", "openai_compat", "anthropic", "none")
+PIPELINE_DEFAULT = {
+    # text: the smallest open model that kept quality on real news in v2/eval/RESULTS.md. picture: the model that can
+    # see pictures, for Stage 2's screenshots.
+    "text": {"provider": "builtin", "model": "qwen3-4b-2507"},
+    "picture": {"provider": "builtin", "model": "qwen3-vl-4b"},
 }
+DEFAULT_PROFILE = {
+    "pipeline": PIPELINE_DEFAULT,
+    "models": {task: {"follow": True} for task in TASKS},   # every task follows the pipeline until a stage chooses its own
+    "connections": {"ollama": "http://127.0.0.1:11434", "openai_compat": ""},
+    "stages": {},
+}
+TRY_QUESTION = "Reply with one short sentence saying that you are ready."
 
 
 def free_port() -> int:
@@ -116,32 +131,118 @@ class Keys:
 class Gateway:
     """Runs a stage's model request with the model the profile chose for that task."""
 
-    def __init__(self, folder: Path, profile_file: Path, keys: Keys, factory: Callable | None = None):
+    def __init__(self, folder: Path, profile_file: Path, keys: Keys, factory: Callable | None = None,
+                 own: OwnModels | None = None):
         self.folder, self.profile_file, self.keys = folder, profile_file, keys
         self.factory = factory   # tests pass a stand-in: factory(provider, model) -> object with chat()/vision()/embed()
+        self.own = own or OwnModels(folder)
         self._providers: dict = {}
         self._engine = None
 
-    def profile(self) -> dict:
+    # -------------------------------------------------- the profile: the pipeline's models, each task's, each stage's
+
+    def _saved(self) -> dict:
         try:
             saved = json.loads(self.profile_file.read_text())
         except (OSError, ValueError):
             saved = {}
-        out = json.loads(json.dumps(DEFAULT_PROFILE))
-        for k in ("models", "connections"):
-            out[k].update(saved.get(k) or {})
-        return out
+        return saved if isinstance(saved, dict) else {}
+
+    @staticmethod
+    def _ok(spec) -> bool:
+        return isinstance(spec, dict) and spec.get("provider") in PROVIDERS and isinstance(spec.get("model", ""), str)
+
+    def profile(self) -> dict:
+        """The profile as it works now. models[task] says whether the task follows the pipeline, and which model does it
+        either way ({"follow", "provider", "model"}); stages[stage] holds every setting, saved or tested."""
+        saved = self._saved()
+        pipe = json.loads(json.dumps(PIPELINE_DEFAULT))
+        for kind in pipe:
+            spec = (saved.get("pipeline") or {}).get(kind)
+            if self._ok(spec):
+                pipe[kind] = {"provider": spec["provider"], "model": spec.get("model", "")}
+        models = {}
+        for task in TASKS:
+            raw = (saved.get("models") or {}).get(task)
+            own = None
+            if isinstance(raw, dict) and raw.get("follow") is False and self._ok(raw):
+                own = raw
+            elif isinstance(raw, dict) and "follow" not in raw and self._ok(raw):
+                # saved by an earlier Othello, which had no pipeline models: a choice equal to the pipeline's follows it
+                if (raw["provider"], raw.get("model", "")) != (pipe[KIND[task]]["provider"], pipe[KIND[task]]["model"]):
+                    own = raw
+            models[task] = ({"follow": False, "provider": own["provider"], "model": own.get("model", "")} if own
+                            else {"follow": True, **pipe[KIND[task]]})
+        conn = dict(DEFAULT_PROFILE["connections"])
+        conn.update({k: str(v) for k, v in (saved.get("connections") or {}).items() if k in conn})
+        stages = {sid: stage_settings.merged(sid, (saved.get("stages") or {}).get(sid)) for sid in stage_settings.STAGE_SETTINGS}
+        return {"pipeline": pipe, "models": models, "connections": conn, "stages": stages}
+
+    @staticmethod
+    def _spec(spec, what: str) -> dict:
+        if not isinstance(spec, dict) or spec.get("provider") not in PROVIDERS:
+            raise ValueError(f"Choose where the model for {what} comes from.")
+        model = str(spec.get("model") or "").strip()[:120]
+        if spec["provider"] != "none" and not model:
+            raise ValueError(f"Give the name of the model for {what}.")
+        return {"provider": spec["provider"], "model": "" if spec["provider"] == "none" else model}
 
     def save_profile(self, data: dict) -> dict:
-        prof = self.profile()
+        """Saves what an admin changed; the rest stays. Every value is checked first, so nothing is half saved."""
+        prof, saved = self.profile(), self._saved()
+        out = {"pipeline": prof["pipeline"],
+               "models": {t: ({"follow": True} if m["follow"] else {"follow": False, "provider": m["provider"], "model": m["model"]})
+                          for t, m in prof["models"].items()},
+               "connections": prof["connections"],
+               "stages": {sid: v for sid, v in (saved.get("stages") or {}).items() if sid in stage_settings.STAGE_SETTINGS}}
+        for kind, spec in (data.get("pipeline") or {}).items():
+            if kind not in PIPELINE_DEFAULT:
+                raise ValueError(f"The pipeline has no “{kind}” model.")
+            out["pipeline"][kind] = self._spec(spec, f"every stage's {kind} tasks")
         for task, spec in (data.get("models") or {}).items():
-            if task in TASKS and spec.get("provider") in ("builtin", "ollama", "openai_compat", "anthropic", "none"):
-                prof["models"][task] = {"provider": spec["provider"], "model": str(spec.get("model") or "")[:120]}
+            if task not in TASKS:
+                raise ValueError(f"unknown task {task}")
+            if isinstance(spec, dict) and spec.get("follow") is True:
+                out["models"][task] = {"follow": True}
+            else:   # {"follow": False, provider, model}, or {provider, model} as earlier Othellos sent it
+                out["models"][task] = {"follow": False, **self._spec(spec, f"“{TASKS[task]}”")}
+        if data.get("replace_own"):   # "Apply to every stage", replacing the stages' own choices too
+            out["models"] = {t: {"follow": True} for t in TASKS}
         for k in ("ollama", "openai_compat"):
             if k in (data.get("connections") or {}):
-                prof["connections"][k] = str(data["connections"][k])[:300]
-        self.profile_file.write_text(json.dumps(prof, indent=1))
-        return prof
+                out["connections"][k] = str(data["connections"][k] or "").strip()[:300]
+        for sid, values in (data.get("stages") or {}).items():
+            out["stages"][sid] = {**(out["stages"].get(sid) or {}), **stage_settings.clean(sid, values or {})}
+        self.profile_file.write_text(json.dumps(out, indent=1))
+        return self.profile()
+
+    def spec(self, task: str) -> dict:
+        m = self.profile()["models"][task]
+        return {"provider": m["provider"], "model": m["model"]}
+
+    def used_by(self, provider: str, model: str) -> list[str]:
+        """Where Settings uses a model now: the pipeline's text or picture model, or a task's own choice."""
+        prof, out = self.profile(), []
+        for kind, spec in prof["pipeline"].items():
+            if (spec["provider"], spec["model"]) == (provider, model):
+                out.append(f"every stage's {kind} tasks")
+        for task, m in prof["models"].items():
+            if not m["follow"] and (m["provider"], m["model"]) == (provider, model):
+                out.append(TASKS[task])
+        return out
+
+    def warnings(self) -> list[str]:
+        """Choices that will not work as expected, said before a stage finds out: a built-in model that cannot see
+        pictures, chosen for a Stage 2 task (which can be given screenshots)."""
+        from othello.engine import CATALOG
+        own, out = {m["id"]: m for m in self.own.list()}, []
+        for task, m in self.profile()["models"].items():
+            if KIND[task] != "picture" or m["provider"] != "builtin":
+                continue
+            c, o = CATALOG.get(m["model"]), own.get(m["model"])
+            if (c is not None and not c.vision) or (o is not None and not o.get("projector")):
+                out.append(f"“{TASKS[task]}” uses builtin/{m['model']}, which cannot see pictures: screenshots cannot be read with it.")
+        return out
 
     def _provider(self, name: str):
         if self.factory:
@@ -170,7 +271,30 @@ class Gateway:
         if self._engine is None:
             from othello import engine
             self._engine = engine.configure(Path(os.environ.get("OTHELLO_ENGINE_DATA") or Path.home() / "OthelloData"))
+            self._engine.set_local(self.own.engine_models())
         return self._engine
+
+    def refresh_own(self) -> None:
+        """After a model file is added or removed: the engine runs only the files on the list."""
+        if self._engine is not None:
+            self._engine.set_local(self.own.engine_models())
+
+    def known_models(self) -> list[dict]:
+        """The built-in engine's models, for Settings' model lists: the catalogue's chat models and the files people added."""
+        out = []
+        if self.factory is None:
+            try:
+                for m in self.engine().status()["models"]:
+                    if m["role"] == "chat":
+                        out.append({"id": "builtin/" + m["id"], "label": m["name"], "vision": m["vision"], "ready": m["downloaded"],
+                                    "how": "built in" if m["downloaded"] else "built in, not downloaded yet"})
+            except Exception:
+                pass
+        for m in self.own.status():
+            out.append({"id": "builtin/" + m["id"], "label": m["id"] + " (your file)", "vision": bool(m.get("projector")),
+                        "ready": not m["problem"], "own": True,
+                        "how": "your file on this computer" if not m["problem"] else "your file: " + m["problem"]})
+        return out
 
     def choices(self) -> list[dict]:
         """The text models already set up, for a person to pick from in Stage 3: every model Settings names for a text
@@ -183,8 +307,9 @@ class Gateway:
                 seen.add(key)
                 out.append({"id": key, "how": how})
 
+        prof = self.profile()
         for task in TEXT_TASKS:
-            m = self.profile()["models"][task]
+            m = prof["models"][task]
             if m["provider"] != "none":
                 add(m["provider"], m["model"], "named in Settings")
         if self.factory is None:
@@ -194,18 +319,24 @@ class Gateway:
                         add("builtin", m["id"], "built in, downloaded on this computer")
             except Exception:
                 pass
+        for m in self.own.status():
+            if not m["problem"]:
+                add("builtin", m["id"], "your file on this computer")
         return out
 
     def chat(self, body: dict) -> dict:
         task = body.get("task")
         if task not in TASKS:
             raise ApiError(400, f"unknown task {task}")
-        spec = self.profile()["models"][task]
+        spec = self.spec(task)
         pick = str(body.get("model") or "")
         if pick:
-            # a person's pick: only for the Stage 3 writing tasks, and only a model already set up
+            # a person's pick: only for the Stage 3 writing tasks, only while Settings allows it, and only a model already set up
             if task not in CHOOSABLE:
                 raise ApiError(400, f"A model can be picked only for {', '.join(TASKS[t] for t in CHOOSABLE)}.")
+            if not self.profile()["stages"]["stage3"]["writers_pick"]:
+                raise ApiError(409, "An admin has turned off picking another model, in Settings (3 · Review and writing). "
+                                    "Step 3 uses the model chosen there.")
             if pick not in {c["id"] for c in self.choices()}:
                 raise ApiError(409, f"The model {pick} is not set up any more. Choose another in step 3, or ask an admin to set it up in Settings.")
             provider, _, model = pick.partition("/")
@@ -257,7 +388,12 @@ class Host:
         self.keys = Keys(self.host_dir)
         self.accounts = Accounts(self.host_dir)
         self.user: dict | None = None            # who is signed in; in memory only, so each opening asks again
-        self.gateway = Gateway(self.host_dir, self.host_dir / "profile.json", self.keys, factory)
+        from othello.engine import CATALOG
+        self.gateway = Gateway(self.host_dir, self.host_dir / "profile.json", self.keys, factory,
+                               OwnModels(self.host_dir, reserved=set(CATALOG)))
+        self.webview = None                      # Othello's window system, once its window opens ("Choose a file…")
+        self.own_job: dict = {"running": False}  # adding or trying a model file, one at a time
+        self._job_lock = threading.Lock()
         self.record = Record(self.host_dir / "record.jsonl")
         self.shell_record_person()
         self.procs: dict[str, subprocess.Popen] = {}
@@ -347,7 +483,10 @@ class Host:
 
         @s.route("GET", "/api/settings")
         def settings(body, q):
-            return {"profile": self.gateway.profile(), "tasks": TASKS, "keys": self.keys.status()}
+            return {"profile": self.gateway.profile(), "tasks": TASKS, "task_stage": TASK_STAGE, "task_kind": KIND,
+                    "stages": [{"id": st["id"], "name": st["name"]} for st in STAGES], "keys": self.keys.status(),
+                    "known": self.gateway.known_models(), "stage_settings": stage_settings.STAGE_SETTINGS,
+                    "warnings": self.gateway.warnings(), "you_can_change": bool(self.user and self.user.get("role") == "admin")}
 
         @s.route("POST", "/api/settings")
         def save_settings(body, q):
@@ -357,8 +496,116 @@ class Host:
                 if provider in ("anthropic", "openai_compat"):
                     self.keys.set(provider, str(key or ""))
                     self.record.add("key_changed", "person", provider=provider, set=bool(key))
-            self.record.add("profile_saved", "person", models=prof["models"])
-            return {"profile": prof, "keys": self.keys.status()}
+            changed = {k: body[k] for k in ("pipeline", "models", "connections") if body.get(k)}
+            if body.get("stages"):
+                changed["stages"] = {sid: prof["stages"][sid] for sid in body["stages"]}
+            if body.get("replace_own"):
+                changed["replace_own"] = True
+            self.record.add("profile_saved", "person", **changed, models_now={
+                t: "follows the pipeline" if m["follow"] else f"{m['provider']}/{m['model']}" for t, m in prof["models"].items()})
+            return {"profile": prof, "keys": self.keys.status(), "warnings": self.gateway.warnings()}
+
+        # ---------------- your own model files (admins only): add, try, remove. The file stays where it is.
+
+        def by_now() -> str:
+            return f"{self.user['name']} ({self.user['username']})"
+
+        def run_job(what: str, name: str, work: Callable) -> dict:
+            with self._job_lock:
+                if self.own_job.get("running"):
+                    raise ValueError(f"Othello is still {self.own_job['doing']}. Wait for it to finish.")
+                doing = {"add": f"checking {name}", "try": f"trying {name}"}[what]
+                self.own_job = {"running": True, "what": what, "name": name, "doing": doing, "done": 0, "total": 0,
+                                "started": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())}
+
+            def progress(done: int, total: int) -> None:
+                self.own_job.update(done=done, total=total)
+
+            def go() -> None:
+                stamp = lambda: time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())   # noqa: E731
+                try:
+                    result = work(progress)
+                    self.own_job.update(running=False, result=result, finished=stamp())
+                except Exception as e:   # said in plain words on the Settings page
+                    self.own_job.update(running=False, error=str(e), finished=stamp())
+            threading.Thread(target=go, daemon=True, name=f"own-model-{what}").start()
+            return dict(self.own_job)
+
+        @s.route("GET", "/api/own-models")
+        def own_models(body, q):
+            return {"models": [{**m, "used_by": self.gateway.used_by("builtin", m["id"])} for m in self.gateway.own.status()],
+                    "job": dict(self.own_job), "window": self.webview is not None}
+
+        @s.route("POST", "/api/own-models")
+        def own_add(body, q):
+            admin()
+            projector = str(body.get("projector") or "").strip() if body.get("vision") else None
+            if body.get("vision") and not projector:
+                raise ValueError("A model that sees pictures needs its projector file. Choose it, or untick “Reads pictures too”.")
+            checked = self.gateway.own.check(body.get("name"), body.get("path"), projector, body.get("context"))
+            by = by_now()
+
+            def work(progress):
+                model = self.gateway.own.add(checked, by, progress)
+                self.gateway.refresh_own()
+                self.record.add("own_model_added", by, model=model["id"], path=model["path"], size=model["size"],
+                                sha256=model["sha256"], projector=model.get("projector"), context=model["context"],
+                                file_says=model["file_says"])
+                return {"added": model["id"]}
+            return run_job("add", checked["id"], work)
+
+        @s.route("POST", "/api/own-models/try")
+        def own_try(body, q):
+            admin()
+            name = str(body.get("name") or "")
+            m = next((x for x in self.gateway.own.status() if x["id"] == name), None)
+            if m is None:
+                raise ValueError(f"There is no model called “{name}”.")
+            if m["problem"]:
+                raise ValueError(m["problem"])
+            by = by_now()
+
+            def work(progress):
+                started = time.time()
+                try:
+                    r = self.gateway._provider("builtin").chat(model=name, system="", user=TRY_QUESTION, max_tokens=60,
+                                                               temperature=0.2)
+                except Exception as e:
+                    self.record.add("own_model_tried", by, model=name, ok=False, error=str(e)[:300])
+                    raise ValueError(f"{name} did not answer: {e}") from None
+                seconds = round(time.time() - started, 1)
+                self.record.add("own_model_tried", by, model=name, ok=True, seconds=seconds)
+                return {"answer": (r.text or "").strip()[:400], "seconds": seconds}
+            return run_job("try", name, work)
+
+        @s.route("POST", "/api/own-models/remove")
+        def own_remove(body, q):
+            admin()
+            name = str(body.get("name") or "")
+            used = self.gateway.used_by("builtin", name)
+            if used:
+                raise ValueError(f"Settings still uses {name} for {'; '.join(used)}. Choose another model there first.")
+            if self.own_job.get("running") and self.own_job.get("name") == name:
+                raise ValueError(f"Othello is still {self.own_job['doing']}. Wait for it to finish.")
+            gone = self.gateway.own.remove(name)
+            self.gateway.refresh_own()
+            self.record.add("own_model_removed", "person", model=name, path=gone["path"], note="the file stays where it is")
+            return {"models": self.gateway.own.status()}
+
+        @s.route("POST", "/api/files/choose")
+        def choose_file(body, q):
+            """Opens the computer's own "choose a file" window (pywebview's file dialog), in Othello's window only."""
+            admin()
+            wv = self.webview
+            if wv is None or not getattr(wv, "windows", None):
+                raise ValueError("The “Choose a file” window opens only in Othello's own window. Type the file's full path instead.")
+            near = Path(str(body.get("near") or "")).expanduser()
+            start = str(near.parent) if str(near) not in ("", ".") and near.parent.is_dir() else str(Path.home())
+            got = wv.windows[0].create_file_dialog(wv.FileDialog.OPEN, directory=start, allow_multiple=False,
+                                                   file_types=("Model files (*.gguf)", "All files (*.*)"))
+            if not got:
+                return {"path": None}
+            return {"path": str(got if isinstance(got, str) else got[0])}
 
         @s.route("GET", "/api/engine")
         def engine_status(body, q):
@@ -411,6 +658,11 @@ class Host:
             return {"tasks": {t: ("none" if m["provider"] == "none" else f"{m['provider']}/{m['model']}")
                               for t, m in self.gateway.profile()["models"].items()},
                     "choosable": list(CHOOSABLE), "choices": self.gateway.choices()}
+
+        @g.route("GET", "/api/settings/stage", open_route=True)
+        def stage_settings_for(body, q, headers):
+            """A stage's own settings (v2/common/settings.py). Each stage sees only its own."""
+            return {"settings": self.gateway.profile()["stages"].get(stage_of(headers), {})}
 
         @g.route("POST", "/api/models/chat", open_route=True)
         def chat(body, q, headers):
@@ -604,6 +856,7 @@ def main(argv: list[str] | None = None) -> int:
                 pass
             if host.clavis is not None:
                 host.clavis.attach_window(webview)    # research windows for X and TikTok open from here
+            host.webview = webview                    # Settings' "Choose a file…" opens the computer's own file window
             webview.create_window("Othello", url, width=1360, height=900, min_size=(900, 600))
             webview.start(private_mode=False, storage_path=str(host.host_dir / "webview"))
     except KeyboardInterrupt:

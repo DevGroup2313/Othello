@@ -14,6 +14,7 @@ import urllib.parse
 from collections import defaultdict
 from datetime import datetime, timedelta, timezone
 
+from ..common import settings as stage_settings
 from ..common.clients import Clavis, Models, ServiceError, parse_json_reply
 from ..common.record import Record
 from ..common.sandbox import Sandbox, handover_doc
@@ -21,10 +22,12 @@ from ..common.text import cosine, tfidf_vectors
 from . import prompts
 from .store import Store, now
 
-OVERLAP_THRESHOLD = 0.30
-OVERLAP_HOURS = 72
-EXTRA_SOURCES = 4   # more sources read automatically per event (each read costs a model call); all found are listed
-FOUND_PER_QUERY = 50   # reports asked of Clavis's news search per query (it answers up to twice as many)
+# The tested values. An admin can change them in Settings (1 · News outlets); v2/common/settings.py has the ranges.
+_TESTED = stage_settings.defaults("stage1")
+OVERLAP_THRESHOLD = _TESTED["overlap_percent"] / 100
+OVERLAP_HOURS = _TESTED["overlap_hours"]
+EXTRA_SOURCES = _TESTED["extra_sources"]       # more sources read automatically per event (each read costs a model call); all found are listed
+FOUND_PER_QUERY = _TESTED["found_per_query"]   # reports asked of Clavis's news search per query (it answers up to twice as many)
 
 
 def domain_of(url: str) -> str:
@@ -108,7 +111,15 @@ class Stage1:
 
     # -------------------------------------------------- events several outlets report
 
-    def find_overlaps(self, threshold: float = OVERLAP_THRESHOLD, hours: int = OVERLAP_HOURS) -> dict:
+    def settings(self) -> dict:
+        """This stage's settings as an admin chose them (the tested values if Settings cannot be read)."""
+        return stage_settings.read(self.models, "stage1")
+
+    def find_overlaps(self, threshold: float | None = None, hours: int | None = None) -> dict:
+        if threshold is None or hours is None:
+            st = self.settings()
+            threshold = st["overlap_percent"] / 100 if threshold is None else threshold
+            hours = st["overlap_hours"] if hours is None else hours
         arts = self.db.all("SELECT a.id, a.headline, a.published_at, a.outlet_id FROM articles a WHERE a.id NOT IN "
                            "(SELECT article_id FROM event_articles) ORDER BY a.published_at")
         vecs = tfidf_vectors([a["headline"] for a in arts])
@@ -140,7 +151,7 @@ class Stage1:
             for i in members:
                 self.db.run("INSERT OR IGNORE INTO event_articles (event_id, article_id) VALUES (?, ?)", (eid, arts[i]["id"]))
             made += 1
-        self.record.add("overlaps_found", "system", events=made, threshold=threshold)
+        self.record.add("overlaps_found", "system", events=made, threshold=threshold, hours=hours)
         self.db.step("overlaps", {"events": made, "articles_checked": len(arts)})
         return {"events": made, "articles_checked": len(arts)}
 
@@ -222,7 +233,10 @@ class Stage1:
             start, end = (when(event["created_at"]) or today) - timedelta(days=2), today
         return start.strftime("%Y-%m-%d"), max(end, start).strftime("%Y-%m-%d")
 
-    def research(self, event_id: int, extra: int = EXTRA_SOURCES) -> dict:
+    def research(self, event_id: int, extra: int | None = None, per_query: int | None = None) -> dict:
+        st = self.settings()
+        extra = st["extra_sources"] if extra is None else extra
+        per_query = st["found_per_query"] if per_query is None else per_query
         event = self.db.one("SELECT * FROM events WHERE id = ?", (event_id,))
         if not event:
             raise ValueError("event not found")
@@ -257,7 +271,7 @@ class Stage1:
             found, listed = [], []
             for i, query in enumerate(queries):
                 try:
-                    res = self.clavis.news(query, start, end, sites if i == 0 else None, in_event, None, FOUND_PER_QUERY)
+                    res = self.clavis.news(query, start, end, sites if i == 0 else None, in_event, None, per_query)
                 except ServiceError as e:
                     if "not found" not in str(e):
                         raise
@@ -304,7 +318,8 @@ class Stage1:
         comparison = self.compare(event_id)
         self.db.run("UPDATE events SET researched_at = ? WHERE id = ?", (now(), event_id))
         self.record.add("event_researched", "system", event=event_id, **{k: v for k, v in out.items() if k != "errors"},
-                        conflicts=len(comparison.get("conflicts", [])))
+                        conflicts=len(comparison.get("conflicts", [])),
+                        limits={"extra_sources": extra, "found_per_query": per_query, "from": st["_from"]})
         out["comparison"] = comparison
         return out
 

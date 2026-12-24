@@ -71,6 +71,41 @@ class CatalogModel:
         return sum(f.size for f in self.files)
 
 
+@dataclass(frozen=True)
+class LocalModel:
+    """A model file a person added in Othello v2's Settings. Othello did not download it: it stays where it is on this
+    computer, and the engine reads it from there. It is a chat model; with a projector file it can see pictures."""
+    id: str
+    name: str
+    path: str                        # the GGUF model file
+    size: int                        # its size when it was added: a different size means the file changed
+    projector_path: str | None = None
+    projector_size: int = 0
+    context: int = 8192
+    role: str = "chat"
+    reasoning_off: bool = False
+
+    @property
+    def vision(self) -> bool:
+        return bool(self.projector_path)
+
+    @property
+    def projector(self) -> str | None:
+        return self.projector_path
+
+    def problem(self) -> str | None:
+        """None if the files are where they were and the same size; otherwise what is wrong, in plain words."""
+        for path, size, what in ((self.path, self.size, "model file"), (self.projector_path, self.projector_size, "projector file")):
+            if not path:
+                continue
+            f = Path(path)
+            if not f.is_file():
+                return f"The {what} for {self.name} is not at {path} any more. Put it back, or remove the model in Settings and add it again."
+            if f.stat().st_size != size:
+                return f"The {what} for {self.name} has changed since it was added (its size is different). Remove the model in Settings and add it again."
+        return None
+
+
 def _hf(repo: str, rev: str, name: str, size: int, sha256: str) -> ModelFile:
     return ModelFile(name=name, url=f"{HF}/{repo}/resolve/{rev}/{name}", size=size, sha256=sha256)
 
@@ -230,6 +265,7 @@ class EngineManager:
         self._download: dict = {"running": False}
         self._stop_download = threading.Event()
         self._thread: threading.Thread | None = None
+        self.local: dict[str, LocalModel] = {}     # model files a person added in Othello v2's Settings
 
     # ------------------------------------------------------------- where things are
 
@@ -250,6 +286,18 @@ class EngineManager:
                 return folder / EXE_NAME
         found = shutil.which(EXE_NAME)
         return Path(found) if found else None
+
+    def lookup(self, model_id: str):
+        """A built-in model from the catalogue, or a model file a person added; None if neither."""
+        return CATALOG.get(model_id) or self.local.get(model_id)
+
+    def set_local(self, models: list[LocalModel]) -> None:
+        """The model files a person added. A model that is removed, or whose settings changed, is stopped."""
+        new = {m.id: m for m in models}
+        for model_id, old in list(self.local.items()):
+            if new.get(model_id) != old:
+                self.stop_server(model_id)
+        self.local = new
 
     def model_dir(self, model_id: str) -> Path:
         return self.models_dir / model_id
@@ -403,7 +451,7 @@ class EngineManager:
     # ------------------------------------------------------------- servers
 
     def ensure_server(self, model_id: str) -> Server:
-        model = CATALOG.get(model_id)
+        model = self.lookup(model_id)
         if model is None or model.role not in ("chat", "embed"):
             raise ModelBlocked(f"“{model_id}” is not one of the built-in engine's models. Choose one in your "
                                "profile, for example qwen3-vl-4b or qwen3-embedding-0.6b.")
@@ -413,7 +461,10 @@ class EngineManager:
             server = self._servers.get(model_id)
             if server and server.process.poll() is None:
                 return server
-            if not self.is_downloaded(model_id):
+            if isinstance(model, LocalModel):
+                if model.problem():
+                    raise ModelBlocked(model.problem())
+            elif not self.is_downloaded(model_id):
                 raise ModelBlocked(f"The built-in model {model.name} is not downloaded yet. Open Settings, "
                                    "Built-in AI, and press Download (needed once).")
             exe = self.engine_path()
@@ -425,20 +476,24 @@ class EngineManager:
             self._save_pids()
             return server
 
-    def _command(self, model: CatalogModel, exe: Path, port: int) -> list[str]:
-        folder = self.model_dir(model.id)
-        main = next(f for f in model.files if f.name != model.projector)
-        cmd = [str(exe), "-m", str(folder / main.name), "--host", "127.0.0.1", "--port", str(port),
+    def _command(self, model: CatalogModel | LocalModel, exe: Path, port: int) -> list[str]:
+        if isinstance(model, LocalModel):   # a person's own file, read where it is
+            main_path, projector_path = model.path, model.projector_path
+        else:
+            folder = self.model_dir(model.id)
+            main_path = str(folder / next(f for f in model.files if f.name != model.projector).name)
+            projector_path = str(folder / model.projector) if model.projector else None
+        cmd = [str(exe), "-m", main_path, "--host", "127.0.0.1", "--port", str(port),
                "--api-key", self.api_key, "-c", str(model.context), "-np", "1", "--no-webui", "--offline"]
         if model.role == "embed":
             cmd += ["--embeddings", "--pooling", "last", "-ub", str(model.context)]
-        elif model.projector:
-            cmd += ["--mmproj", str(folder / model.projector)]
+        elif projector_path:
+            cmd += ["--mmproj", projector_path]
         if model.reasoning_off:
             cmd += ["--reasoning", "off"]
         return cmd
 
-    def _start(self, model: CatalogModel, exe: Path) -> Server:
+    def _start(self, model: CatalogModel | LocalModel, exe: Path) -> Server:
         port = _free_port()
         self.logs_dir.mkdir(parents=True, exist_ok=True)
         log_path = self.logs_dir / f"engine-{model.id}.log"

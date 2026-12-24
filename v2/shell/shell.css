@@ -20,3 +20,15 @@ body { padding: 0; display: flex; height: 100vh; overflow: hidden; }
 #signin input { width: 100%; margin-top: 3px; }
 #signin button.primary { margin-top: 14px; width: 100%; }
 .accounts td, .accounts th { padding: 4px 8px; }
+/* Settings */
+.field { display: grid; grid-template-columns: minmax(0, 15em) minmax(0, 1fr); gap: 4px 14px; align-items: center; margin: 8px 0; }
+.field > .label { color: var(--soft); }
+.own { color: var(--warn); font-weight: 600; }
+input.num { width: 7em; }
+.mono, code { font-family: ui-monospace, Menlo, Consolas, monospace; font-size: 12.5px; }
+.row.nowrap { flex-wrap: nowrap; }
+.row.nowrap > input { flex: 1; }
+.own-files { background: color-mix(in srgb, var(--accent) 7%, var(--panel)); }
+.chooser select { max-width: 100%; }
+#settings.view { max-width: 1100px; }
+@media (max-width: 700px) { .field { grid-template-columns: minmax(0, 1fr); } .row.nowrap { flex-wrap: wrap; } }

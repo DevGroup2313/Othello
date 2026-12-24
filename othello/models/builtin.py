@@ -19,9 +19,7 @@ class BuiltinProvider(Provider):
         self._connectors: dict[str, OpenAICompatProvider] = {}
 
     def _connector(self, model: str, role: str) -> OpenAICompatProvider:
-        from ..engine import CATALOG
-
-        entry = CATALOG.get(model)
+        entry = self.manager.lookup(model)   # a built-in model, or a model file a person added in Settings
         if entry is not None and entry.role != role:
             wanted = "an embedding model, such as qwen3-embedding-0.6b" if role == "embed" else \
                 "a chat model, such as qwen3-vl-4b"
@@ -44,9 +42,7 @@ class BuiltinProvider(Provider):
                                                    temperature=temperature, max_tokens=max_tokens)
 
     def vision(self, *, model, prompt, images, max_tokens=None) -> ChatResult:
-        from ..engine import CATALOG
-
-        entry = CATALOG.get(model)
+        entry = self.manager.lookup(model)
         if entry is not None and not entry.vision:
             raise ModelError(f"{entry.name} cannot read pictures. Choose qwen3-vl-4b for pictures in your profile.")
         return self._connector(model, "chat").vision(model=model, prompt=prompt, images=images, max_tokens=max_tokens)

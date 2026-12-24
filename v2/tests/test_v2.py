@@ -23,7 +23,8 @@ ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT))
 
 from v2.common.clients import parse_json_reply  # noqa: E402
-from v2.common.record import Record  # noqa: E402
+from v2.common.record import Record
+from v2.common.settings import PLATFORM_NAMES  # noqa: E402
 from v2.common.sandbox import Sandbox, SandboxError  # noqa: E402
 from v2.stage1 import prompts  # noqa: E402
 from v2.stage2.core import Stage2, platform_and_handle  # noqa: E402
@@ -370,6 +371,12 @@ def test_the_whole_path_through_sandboxed_helpers_and_clavis(tmp_path, monkeypat
         url, cap = opened[-1]
         assert url == "https://x.com/search?q=harbour%20storm&f=live"        # X's own search, for the person to use
         assert cap["to"].startswith("http://127.0.0.1:") and cap["to"].endswith("/api/capture") and cap["key"]
+        # Settings chooses which platforms step 2 shows; one turned off is refused, and its posts can still be added by link
+        host.gateway.save_profile({"stages": {"stage2": {"platforms": ["x", "youtube"]}}})
+        assert call(s2, "/api/state", token=t2)[1]["platforms"] == [["x", "X"], ["youtube", "YouTube"]]
+        code, refused = call(s2, "/api/browse", {"event_id": ev["id"], "site": "tiktok", "words": "harbour"}, token=t2)
+        assert code == 400 and "turned off TikTok" in refused["error"]
+        host.gateway.save_profile({"stages": {"stage2": {"platforms": list(PLATFORM_NAMES)}}})
         # what Clavis's Save panel sends when the person presses Save (the panel's own call, CaptureBridge.capture)
         assert call(s2, "/api/capture", {"url": "https://x.com/harbourwatch/status/7", "selected": "Water up to the windows",
                                          "note": "eyewitness", "label": cap["label"], "by": "a person, in Clavis"},

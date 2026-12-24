@@ -117,6 +117,14 @@ class Models:
             raise ServiceError(out.get("error") or f"the model gateway answered HTTP {status}")
         return out
 
+    def settings(self) -> dict:
+        """This stage's own settings, as an admin chose them in Settings (v2/common/settings.py). No keys."""
+        status, _h, raw = self.sb.fetch(self.url + "/api/settings/stage", headers={"X-Token": self.token}, timeout=10)
+        out = json.loads(raw or b"{}")
+        if status >= 400:
+            raise ServiceError(out.get("error") or f"the model gateway answered HTTP {status}")
+        return out.get("settings") or {}
+
     def embed(self, texts: list[str]) -> list[list[float]]:
         status, _h, raw = self.sb.fetch(self.url + "/api/models/embed", data=json.dumps({"texts": texts}).encode(),
                                         method="POST", headers={"X-Token": self.token, "Content-Type": "application/json"},

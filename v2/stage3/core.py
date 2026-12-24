@@ -26,6 +26,7 @@ import sqlite3
 import threading
 import time
 
+from ..common import settings as stage_settings
 from ..common.clients import Models, parse_json_reply
 from ..common.record import Record
 from ..common.sandbox import Sandbox
@@ -482,13 +483,15 @@ class Stage3:
         v = self.latest(eid, doc)
         if not v:
             raise ValueError("Save the text first.")
-        result = cite.citation_check(v["body"], self.sources(eid))
-        rules = cite.writing_rules(v["body"])
+        st = self.settings()
+        result = cite.citation_check(v["body"], self.sources(eid), long_quote=st["long_quote"])
+        rules = cite.writing_rules(v["body"], long_sentence=st["long_sentence"])
         self.x("INSERT OR REPLACE INTO checks (event_id, doc, version_id, result, suggestions, model, model_note, at) "
                "VALUES (?, ?, ?, ?, ?, NULL, NULL, ?)",
                (eid, doc, v["id"], json.dumps(result, ensure_ascii=False), json.dumps(rules, ensure_ascii=False), now()))
         self.record.add("checks_run", self.who(), event=eid, doc=doc, version=v["no"], errors=len(result["errors"]),
-                        warnings=len(result["warnings"]), suggestions=len(rules))
+                        warnings=len(result["warnings"]), suggestions=len(rules),
+                        limits={"long_sentence": st["long_sentence"], "long_quote": st["long_quote"], "from": st["_from"]})
         return self.last_check(eid, doc)
 
     def last_check(self, eid: int, doc: str) -> dict | None:
@@ -589,6 +592,10 @@ class Stage3:
 
     # -------------------------------------------------- which model writes: the person's pick, or Settings' choice
 
+    def settings(self) -> dict:
+        """This stage's settings as an admin chose them (the tested values if Settings cannot be read)."""
+        return stage_settings.read(self.models, "stage3")
+
     def picks(self, eid: int) -> dict:
         return {r["task"]: {"model": r["model"], "by": r["by"], "at": r["at"]}
                 for r in self.q("SELECT * FROM model_picks WHERE event_id = ?", (eid,))}
@@ -600,6 +607,9 @@ class Stage3:
             raise ValueError("A model can be picked for the fact sheet or the story draft only.")
         self._ensure(eid)
         model = str(model or "").strip()
+        if model and not self.settings()["writers_pick"]:
+            raise ValueError("An admin has turned off picking another model, in Settings (3 · Review and writing). "
+                             "Step 3 uses the model chosen there.")
         if not model:
             self.x("DELETE FROM model_picks WHERE event_id = ? AND task = ?", (eid, task))
         else:
@@ -759,6 +769,7 @@ class Stage3:
                 "piece": self.piece(eid) or {"event_id": eid, "notes": "", "notes_input": None, "make": None, "story_writer": None},
                 "options": self.options(eid), "sources": self.sources(eid), "refs": self.refs(eid), "docs": docs,
                 "summary": self.summary(eid), "labels": cite.LABELS, "picks": self.picks(eid),
+                "settings": {k: v for k, v in self.settings().items() if k != "_from"},
                 "export_blockers": self.export_blockers(eid),
                 "exports": self.q("SELECT * FROM exports WHERE event_id = ? ORDER BY id DESC LIMIT 5", (eid,))}
 
@@ -769,8 +780,9 @@ class Stage3:
         return {"text": rendered, "references": cite.reference_list(cited, "txt")}
 
     def _pick_kw(self, eid: int, task: str) -> dict:
+        """A writer's pick, while Settings allows picking; otherwise the model chosen in Settings does the task."""
         m = self.picked(eid, task)
-        return {"model": m} if m else {}
+        return {"model": m} if m and self.settings()["writers_pick"] else {}
 
     def export_blockers(self, eid: int) -> list[str]:
         """Why the export is not open yet: it opens once every text you chose to make is written and checked by you."""

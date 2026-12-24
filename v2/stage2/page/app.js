@@ -7,7 +7,8 @@ let chosen = null;
 try { chosen = Number(localStorage.getItem("event:" + location.port)) || null; } catch (e) { /* private window */ }
 const T = tabs(document.getElementById("tabs"), [["events", "Events"], ["record", "Record"]], id => { tab = id; draw(); });
 const SITE = { x: "X", tiktok: "TikTok", youtube: "YouTube", instagram: "Instagram", facebook: "Facebook", reddit: "Reddit" };
-const PLATFORMS = Object.keys(SITE);   // each opens its own research window, like a small app of its own
+// each opens its own research window, like a small app of its own; Settings chooses which are shown
+const platforms = () => S && S.platforms ? S.platforms.map(p => p[0]).filter(p => SITE[p]) : Object.keys(SITE);
 const current = () => D && chosen ? D.events.find(e => e.id === chosen) || null : null;
 // an event's outlets by the names typed in Stage 1 (posts not linked to an event use every name Stage 1 sent)
 const namesFor = e => namer(D && D.names, e ? e.outlets : []);
@@ -92,7 +93,7 @@ function drawSteps() {
   ];
   stepsEl.style.setProperty("--n", steps.length);
   // redraw only when something changed, so search words being typed are not lost
-  const sig = JSON.stringify([steps.map(x => [x.what, x.done, x.off, x.buttons.map(y => y[0])]), next, j && [j.step, j.name], e && e.id, !!j]);
+  const sig = JSON.stringify([steps.map(x => [x.what, x.done, x.off, x.buttons.map(y => y[0])]), next, j && [j.step, j.name], e && e.id, !!j, platforms()]);
   if (sig === stepsSig) return;
   stepsSig = sig;
   fill(stepsEl, steps.map(x => {
@@ -103,7 +104,7 @@ function drawSteps() {
       h("div", { class: "what" }, x.what),
       x.words ? wordsInput(e) : null,
       x.platforms ? h("div", { class: "row platforms" }, h("span", { class: "small soft" }, "Search on:"),
-        PLATFORMS.map(p => h("button", { class: x.n === next ? "primary" : null, disabled: j ? true : null,
+        platforms().map(p => h("button", { class: x.n === next ? "primary" : null, disabled: j ? true : null,
           title: `Opens ${SITE[p]}'s own search in its own window`, onclick: () => browse(e.id, p) }, SITE[p]))) : null,
       x.buttons.length ? h("div", { class: "row" }, x.buttons.map(([label, fn, always]) => h("button", {
         class: x.n === next ? "primary" : null, disabled: (x.off && !always) || (j && !always) ? true : null,
