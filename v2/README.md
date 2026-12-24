@@ -117,8 +117,8 @@ with no feed of yours, such as one found by search, is shown by its web address,
 name. When a model misspells an outlet's address in a comparison (one wrote "cpphpost.dk" for "cphpost.dk"), Othello
 matches it to the address it was given, so the outlet's flag is still recorded for you to review.
 
-1. **Collect headlines.** Collect headlines from news feeds and from GDELT searches. Bad feeds are explained, not hidden (see
-   "The feed error" below).
+1. **Collect headlines.** Collect headlines from news sites and from GDELT searches. Give a site's address or its feed's;
+   Othello finds the feed and shows which one it reads (see "How a site's feed is found" below).
 2. **Find events.** Headlines from two or more outlets are grouped when their wording is
    similar and they appeared within 72 hours of each other (both can be changed in Settings). The grouping can be wrong, so each article has a
    "Remove from this event" button.
@@ -367,6 +367,25 @@ The fix (on `claude/othello-v1`, commit e758d7d, and used by v2 Stage 1) does th
 and says so in plain words. It follows the feed link that the page itself advertises, if there is one. It removes
 characters that XML forbids before giving up. The source's status then says what happened and which address to use
 instead.
+
+## How a site's feed is found
+
+Up to v2.0.0-test.2, Stage 1 often said "This address sent a web page, not a news feed" for a news site's address. There
+were three causes: the page named its feed on another host (Fox News: `moxie.foxnews.com`), which the sandbox refused;
+the page named no feed; or the site refused automated readers. `v2/stage1/feeds.py` now looks, in this order, for a feed
+at the address, a feed the page names, the outlet's public feed (a short list, each read on 24 December 2026), a feed the
+page links to, a feed at a usual address (`/rss`, `/rss.xml`, `/feed`), and the news sitemap that robots.txt names.
+
+* The feed found is kept, shown under Sources and written in the record. If it stops working, Othello looks again.
+* A site that refuses (HTTP 401, 402, 403, 451, 429) is asked nothing more, and Othello does not work around it. Only a
+  feed that the outlet publishes for everyone at another address is used. Any address Othello guesses follows robots.txt.
+* Stage 1 may contact the site you add and the public address it names or forwards to. An address on this computer or its
+  local network is refused, whatever a page says.
+* A feed with no new story for 30 days is used only if nothing newer is found, and the page says so.
+
+On 24 December 2026, 29 of 32 news addresses gave headlines. CNN's old feed (`rss.cnn.com`) is one of the 29, but its
+newest story is from April 2024: use `www.cnn.com`. Reuters and AP refuse automated readers, and no feed was found for ITV
+News. GDELT's files of two hours that day held no article from Reuters or AP either. Sites change, so these results may too.
 
 ## Tests
 

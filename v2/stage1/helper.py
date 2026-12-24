@@ -18,8 +18,9 @@ def build(argv=None):
     db = Store(sb.path("data", "stage1.sqlite3"))
     jobs = Jobs(record)
     s1 = Stage1(sb, db, record, clavis, models, progress=jobs.progress)
-    for src in db.all("SELECT url FROM sources WHERE kind = 'rss'"):   # feeds added earlier stay reachable
+    for src in db.all("SELECT url, feed_url FROM sources WHERE kind = 'rss'"):   # sites added earlier, and their feeds, stay reachable
         sb.allow_host(src["url"])
+        sb.allow_host(src["feed_url"])
 
     @app.route("GET", "/api/state")
     def state(body, q):
@@ -42,10 +43,12 @@ def build(argv=None):
         name = " ".join(str(body.get("name") or "").split())[:120]
         if kind == "rss":
             url = str(body.get("url") or "").strip()
+            if "://" not in url and "." in url:
+                url = "https://" + url     # "foxnews.com" is enough
             u = urllib.parse.urlsplit(url)
-            if u.scheme not in ("http", "https") or not u.hostname:
-                raise ValueError("Give the feed's full address, starting with https://")
-            sb.allow_host(url)   # a person added this feed: Stage 1 may now reach its site, and nothing more
+            if u.scheme not in ("http", "https") or not u.hostname or " " in url:
+                raise ValueError("Give the site's address or its feed's, such as https://www.bbc.co.uk/news")
+            sb.allow_host(url)   # a person added this site: Stage 1 may now reach it, and the public address it names for its feed
             sid = db.run("INSERT INTO sources (kind, name, url) VALUES ('rss', ?, ?)", (name or u.hostname, url))
         elif kind == "gdelt":
             query = " ".join(str(body.get("query") or "").split())[:300]

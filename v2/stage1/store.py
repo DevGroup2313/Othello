@@ -11,7 +11,7 @@ from pathlib import Path
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS sources (id INTEGER PRIMARY KEY, kind TEXT NOT NULL, name TEXT NOT NULL, url TEXT,
-  query TEXT, enabled INTEGER NOT NULL DEFAULT 1, last_status TEXT, last_run TEXT);
+  query TEXT, enabled INTEGER NOT NULL DEFAULT 1, last_status TEXT, last_run TEXT, feed_url TEXT, feed_how TEXT);
 CREATE TABLE IF NOT EXISTS outlets (id INTEGER PRIMARY KEY, domain TEXT UNIQUE NOT NULL, name TEXT, owner_group TEXT,
   notes TEXT);
 CREATE TABLE IF NOT EXISTS articles (id INTEGER PRIMARY KEY, outlet_id INTEGER NOT NULL REFERENCES outlets(id),
@@ -50,6 +50,10 @@ class Store:
         self._local = threading.local()
         with self.conn() as c:
             c.executescript(SCHEMA)
+            have = {r[1] for r in c.execute("PRAGMA table_info(sources)")}
+            for col in ("feed_url", "feed_how"):     # a database made before v2.0.0-test.3 gains the feed Othello found
+                if col not in have:
+                    c.execute(f"ALTER TABLE sources ADD COLUMN {col} TEXT")
 
     def conn(self) -> sqlite3.Connection:
         c = getattr(self._local, "c", None)

@@ -20,6 +20,7 @@ from ..common.record import Record
 from ..common.sandbox import Sandbox, handover_doc
 from ..common.text import cosine, tfidf_vectors
 from . import prompts
+from .feeds import FeedFinder
 from .store import Store, now
 
 # The tested values. An admin can change them in Settings (1 · News outlets); v2/common/settings.py has the ranges.
@@ -46,6 +47,8 @@ def parse_time(value) -> datetime | None:
 
 
 class Stage1:
+    feed_pause = 1.0   # seconds between two requests to one site while looking for its feed
+
     def __init__(self, sb: Sandbox, store: Store, record: Record, clavis: Clavis, models: Models, progress=None):
         self.sb, self.db, self.record, self.clavis, self.models = sb, store, record, clavis, models
         self.progress = progress or (lambda *a: None)
@@ -53,7 +56,7 @@ class Stage1:
     # -------------------------------------------------- collecting
 
     def collect(self) -> dict:
-        from othello.collectors.rss import discover_feeds, read_feed   # the tested feed reader (with the bad-feed fixes)
+        finder = FeedFinder(self.sb, self.feed_pause)
         stats = {"sources": 0, "new": 0, "seen": 0, "errors": []}
         sources = self.db.all("SELECT * FROM sources WHERE enabled = 1")
         for i, src in enumerate(sources):
@@ -61,20 +64,14 @@ class Stage1:
             stats["sources"] += 1
             try:
                 if src["kind"] == "rss":
-                    status, headers, body = self.sb.fetch(src["url"], headers={"User-Agent": "Othello/2 (news research)",
-                                                                               "Accept": "application/rss+xml, application/xml, */*"})
-                    if status >= 400:
-                        raise RuntimeError(f"the feed answered HTTP {status}")
-                    result, found = read_feed(body, base_url=src["url"], source_language=None, headers=headers)
-                    if result.error and found and self.sb.allowed(found[0]):
-                        status, headers, body = self.sb.fetch(found[0])
-                        result, _ = read_feed(body, base_url=found[0], source_language=None, headers=headers)
-                    if result.error:
-                        raise RuntimeError(result.error)
+                    found = finder.read(src["url"], src["feed_url"], src["feed_how"])
+                    if (found.url, found.how) != (src["feed_url"], src["feed_how"]):
+                        self.db.run("UPDATE sources SET feed_url = ?, feed_how = ? WHERE id = ?", (found.url, found.how, src["id"]))
+                        self.record.add("feed_found", "system", source=src["name"], address=src["url"], feed=found.url, how=found.how)
                     typed = src["name"] if src["name"] != urllib.parse.urlsplit(src["url"]).hostname else None
                     records = [{"url": r["url"], "headline": r["headline"], "published_at": r["published_at"],
                                 "time_is": r["time_source"], "outlet_name": None, "language": r.get("language")}
-                               for r in result.records]
+                               for r in found.records]
                 else:   # a GDELT search, asked through Clavis: its kept 15-minute files first, then GDELT's search
                     found = self.clavis.search(src["query"], ["gdelt_files", "gdelt"], 50)
                     if not found.get("results") and found.get("problems"):

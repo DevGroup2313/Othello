@@ -94,17 +94,31 @@ class Sandbox:
     def fetch(self, url: str, *, data: bytes | None = None, headers: dict | None = None, method: str | None = None,
               timeout: float = 30.0, limit: int = 20_000_000) -> tuple[int, dict, bytes]:
         """The one way a stage reaches the network: only addresses on its list."""
+        return self.fetch_from(url, data=data, headers=headers, method=method, timeout=timeout, limit=limit)[:3]
+
+    def fetch_from(self, url: str, *, data: bytes | None = None, headers: dict | None = None, method: str | None = None,
+                   timeout: float = 30.0, limit: int = 20_000_000, on_redirect=None) -> tuple[int, dict, bytes, str]:
+        """fetch, and the address that answered in the end. Every address a site forwards to must be on the list too;
+        `on_redirect(address)` may add it first, or refuse."""
         self.check(url)
+        sandbox = self
+
+        class Redirects(urllib.request.HTTPRedirectHandler):
+            def redirect_request(self, req, fp, code, msg, hdrs, newurl):
+                if on_redirect:
+                    on_redirect(newurl)
+                sandbox.check(newurl)
+                return super().redirect_request(req, fp, code, msg, hdrs, newurl)
         u = urllib.parse.urlsplit(url)
         local = u.hostname == "localhost" or _is_loopback(u.hostname)
-        handlers = [urllib.request.ProxyHandler({})] if local else []   # this computer is reached directly
+        handlers = [Redirects()] + ([urllib.request.ProxyHandler({})] if local else [])   # this computer is reached directly
         opener = urllib.request.build_opener(*handlers)
         req = urllib.request.Request(url, data=data, headers=headers or {}, method=method)
         try:
             with opener.open(req, timeout=timeout) as r:
-                return r.status, {k.lower(): v for k, v in r.headers.items()}, r.read(limit)
+                return r.status, {k.lower(): v for k, v in r.headers.items()}, r.read(limit), r.geturl()
         except urllib.error.HTTPError as e:
-            return e.code, {k.lower(): v for k, v in e.headers.items()}, e.read(limit)
+            return e.code, {k.lower(): v for k, v in e.headers.items()}, e.read(limit), e.geturl() or url
 
     def guard_sockets(self) -> None:
         """Make plain socket connections obey the list too (a library that bypasses fetch is still held to it)."""

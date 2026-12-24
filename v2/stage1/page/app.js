@@ -104,7 +104,7 @@ async function sendToStage2() {
 // ---------------------------------------------------------------- sources
 async function sources() {
   const s = await fresh();
-  const name = h("input", { placeholder: "Name (e.g. BBC News)" }), url = h("input", { class: "grow", placeholder: "Feed address, https://…" });
+  const name = h("input", { placeholder: "Name (e.g. BBC News)" }), url = h("input", { class: "grow", placeholder: "The site's address or its feed's, https://…" });
   const gq = h("input", { class: "grow", placeholder: "Words to search in GDELT (through Clavis)" });
   fill(view,
     h("div", { class: "panel" }, h("strong", {}, "Clavis: "), s.clavis.ok ? h("span", { class: "chip ok" }, "built in, research service ready")
@@ -113,14 +113,15 @@ async function sources() {
     h("h2", {}, "Sources"),
     s.sources.length ? h("table", {}, h("tr", {}, h("th", {}, "Name"), h("th", {}, "Kind"), h("th", {}, "Address or search"), h("th", {}, "Last run"), h("th")),
       s.sources.map(x => h("tr", {}, h("td", {}, x.name), h("td", {}, x.kind === "rss" ? "Feed" : "GDELT"),
-        h("td", { class: "small" }, x.url ? link(x.url) : x.query),
+        h("td", { class: "small" }, x.url ? link(x.url) : x.query,
+          x.feed_url && x.feed_url !== x.url ? h("div", { class: "soft" }, "Reads ", link(x.feed_url), ` (${x.feed_how})`) : null),
         h("td", { class: "small" + (String(x.last_status || "").startsWith("error") ? " status bad" : "") }, x.last_status || "never",
           x.last_run ? h("div", { class: "soft" }, short(x.last_run)) : null),
         h("td", { class: "fit" }, h("button", { onclick: async () => { await api("/api/sources/remove", { id: x.id }); draw(); } }, "Remove")))))
       : h("p", { class: "soft" }, "No sources yet. Add a news feed below."),
     h("div", { class: "panel" }, h("h3", {}, "Add a news feed"), h("div", { class: "row" }, name, url,
       h("button", { onclick: async () => { try { await api("/api/sources", { kind: "rss", name: name.value, url: url.value }); draw(); } catch (e) { say(jobEl, e.message, true); } } }, "Add")),
-      h("div", { class: "small soft" }, "The name you give is the name Othello shows for this outlet. Adding a feed lets Stage 1 contact that one site; nothing else is opened to it.")),
+      h("div", { class: "small soft" }, "The name you give is the name Othello shows for this outlet. Give the site's address: Othello looks for its feed when it collects headlines, and shows which one it reads. Adding a site lets Stage 1 contact that site and the public address it gives for its feed; nothing else.")),
     h("div", { class: "panel" }, h("h3", {}, "Add a GDELT search"), h("div", { class: "row" }, gq,
       h("button", { onclick: async () => { try { await api("/api/sources", { kind: "gdelt", query: gq.value }); draw(); } catch (e) { say(jobEl, e.message, true); } } }, "Add"))),
     h("div", { class: "small soft" }, "Stage 1 may contact: " + s.allowed.join(", ")));
