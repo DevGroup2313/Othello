@@ -105,7 +105,7 @@ function drawSteps() {
         : P.notes ? `${ev.title}. Your thoughts are saved.` : `${ev.title}. Write down how you want to approach it, below.`,
       buttons: ev ? [["All events", () => choose(null), true], ["Your thoughts", () => go("sec-notes"), true]] : [] },
     { n: 2, title: "Choose sources and labels", done: !!(P && P.sources),
-      what: !ev ? "Choose an event first." : P.sources ? `${plural(P.sources, "source")} chosen.` : "Choose what you will cite, below.",
+      what: !ev ? "Choose an event first." : P.sources ? `${plural(P.sources, "source")} chosen.` : !P.notes ? "Opens once your thoughts are saved." : "Choose what you will cite, below.",
       buttons: ev ? [["Sources", () => go("sec-sources"), true]] : [] },
     { n: 3, title: "Choose what to write, and write it", done: written,
       what: !ev ? "Choose an event first." : !make ? "Choose a full story draft, a fact sheet, or both." : need.map(docLine).join(". ") + ".",
@@ -249,14 +249,23 @@ function sourcesSection() {
     ["post", "Posts and videos from Stage 2", "Saved by a person in Stage 2. Each stays its author's: it is cited with their name and a link."],
     ["article", "Whole articles", "An article as a whole: its headline and link."],
   ];
+  // your thoughts come first: until they are saved, sources cannot be chosen (the helper refuses too)
+  if (!String(W.piece.notes || "").trim()) {
+    return section("sec-sources", 2, "Sources and labels",
+      h("p", { class: "locked" }, "Save your thoughts first (step 1). The sources open once they are saved, even if they are a single line."),
+      mine().length ? h("div", { class: "cols" }, left) : null);
+  }
   const opts = W.options.filter(o => !notesOnly || o.matches_notes);
   const right = h("div", { class: "panel" }, h("h3", {}, "What you can cite"),
-    h("label", { class: "small row" }, h("input", { type: "checkbox", checked: notesOnly || null, disabled: !W.piece.notes || null,
+    h("label", { class: "small row" }, h("input", { type: "checkbox", checked: notesOnly || null,
       onchange: ev => { notesOnly = ev.target.checked; workspace(); } }), "Show only what matches your thoughts"),
+    h("div", { class: "small soft" }, "“Matches your thoughts” compares words, not meaning, and leaves out the words in the event's headline. Something marked may not fit, and something unmarked may still fit."),
     groups.map(([kind, title, about], i) => {
       const items = opts.filter(o => o.kind === kind);
+      const noOwner = kind === "agreed" && items.some(o => ownersNote(o.detail));
       return h("details", { open: items.length && (i < 2 || kind === "post") ? true : null }, h("summary", {}, `${title} (${items.length})`),
         about ? h("div", { class: "small soft" }, about) : null,
+        noOwner ? h("div", { class: "small owners" }, "“No owner entered” means Stage 1's outlet profiles have no owner for that outlet, so it counts as its own owner, and the point may be marked independent when it is not. " + OWNERS_HOW) : null,
         items.length ? (kind === "claim" ? byOutlet(items, byKey) : items.map(o => optionRow(o, byKey))) : h("div", { class: "small soft" }, emptyText(kind)));
     }));
   return section("sec-sources", 2, "Sources and labels",
@@ -283,11 +292,11 @@ function optionBody(o) {
   const d = o.detail;
   switch (o.kind) {
     case "agreed": return [h("div", {}, o.text), h("div", { class: "small" }, (d.outlet_names || []).map(n => h("span", { class: "chip" }, n)),
-      d.independent >= 2 ? null : h("span", { class: "chip warn" }, "one owner group"))];
+      d.independent >= 2 ? null : h("span", { class: "chip warn" }, "one owner group")), ownersNote(d)];
     case "conflict": return [h("strong", {}, o.text), (d.versions || []).map(v => h("div", { class: "small" }, `${v.outlet_name}: ${v.says} `,
       (d.outliers || []).includes(v.outlet) ? h("span", { class: "chip warn" }, "differs from most") : null))];
     case "only_one": return [h("div", {}, o.text), h("div", { class: "small" }, h("span", { class: "chip" }, d.outlet_name))];
-    case "claim": return [h("div", {}, o.text), d.quote ? h("blockquote", {}, `“${d.quote}”`, d.who ? ` (${d.who})` : "") : null,
+    case "claim": return [h("div", {}, o.text), o.label_suggested === "two_plus_independent" ? ownersNote(d) : null, d.quote ? h("blockquote", {}, `“${d.quote}”`, d.who ? ` (${d.who})` : "") : null,
       d.grounded === 0 ? h("span", { class: "chip warn" }, "its figure or quote was not found in the article") : null,
       o.refs[0] ? h("div", { class: "small" }, link(refOf(o.refs[0]).url, "open the article")) : null];
     case "post": return [h("div", { class: "small row" }, h("span", { class: "chip" }, d.site), d.video ? h("span", { class: "chip" }, "video") : null,
@@ -296,6 +305,17 @@ function optionBody(o) {
       d.stance || d.perspective ? h("div", { class: "small soft" }, [d.stance, d.perspective, d.firsthand ? "says they saw it" : null].filter(Boolean).join(" · ")) : null];
     default: return [link(refOf(o.refs[0]).url, o.text), h("div", { class: "small soft" }, d.outlet_name || "", d.published_at ? " · " + short(d.published_at, true) : "")];
   }
+}
+
+// "independent" rests on the owners entered in Stage 1's outlet profiles; an outlet with none counts as its own owner
+const OWNERS_HOW = "Add the owners in Stage 1 (Outlet profiles, “Add owner and notes”), then send the event to Stage 3 again.";
+function ownersNote(d, label, full) {
+  const missing = d.owners_missing || [];
+  if (!missing.length || (label && label !== "two_plus_independent") || (d.independent !== undefined && d.independent < 2)) return null;
+  if (!full) return h("div", { class: "small owners" }, h("span", { class: "chip warn", title: OWNERS_HOW }, "no owner entered: " + missing.join(", ")));
+  return h("div", { class: "small owners" }, h("span", { class: "chip warn" }, "no owner entered"),
+    ` Stage 1's outlet profiles have no owner for ${missing.join(", ")}, so each counts as its own owner. `,
+    "If two of these outlets share an owner, they are not independent. " + OWNERS_HOW);
 }
 
 function optionRow(o, byKey) {
@@ -315,6 +335,8 @@ function sourceRow(s) {
     h("div", { class: "top" }, h("span", { class: "n" }, `[${s.n}]`), h("span", { class: "chip" }, KIND[s.kind] || s.kind),
       h("span", { class: "text" }, s.text.length > 220 ? s.text.slice(0, 220) + "…" : s.text)),
     s.kind === "conflict" ? (s.detail.versions || []).map(v => h("div", { class: "small" }, `${v.outlet_name}: ${v.says}`)) : null,
+    // the owners as Stage 1 last sent them, not as they were when the source was chosen
+    ownersNote(((W.options.find(o => o.key === s.key) || {}).detail) || s.detail || {}, s.label, true),
     h("div", { class: "row small" }, sel, h("span", { class: "grow" }),
       h("button", { class: "small", onclick: () => act("/api/sources/remove", { event_id: eid, n: s.n }) }, "Remove")),
     h("div", { class: "refs small" }, s.refs.map(refLine)));

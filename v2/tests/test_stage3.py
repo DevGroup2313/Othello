@@ -164,7 +164,8 @@ def _stage3(tmp_path, with_posts=True):
                                  {"url": HERALD["url"], "headline": HERALD["title"], "published_at": HERALD["date"], "outlet": "herald.example"}],
                     "claims": [{"kind": "number", "text": "300 homes were damaged", "number": "300", "outlet": "bbc.example", "url": BBC["url"], "grounded": 1},
                                {"kind": "event", "text": "Two shelters opened", "outlet": "herald.example", "url": HERALD["url"], "grounded": 1}],
-                    "comparison": {"agreed": [{"claim": "Two shelters opened", "outlets": ["bbc.example", "bbcwales.exampel"]}],   # a model's slip
+                    "comparison": {"agreed": [{"claim": "Two shelters opened", "outlets": ["bbc.example", "bbcwales.exampel"]},   # a model's slip
+                                              {"claim": "The ferry stopped for a day", "outlets": ["bbc.example", "herald.example"]}],
                                    "conflicts": [{"topic": "Number of homes damaged", "versions": [
                                        {"outlet": "bbc.example", "says": "300 homes"}, {"outlet": "herald.example", "says": "3,000 homes"}],
                                        "outliers": ["herald.example"]}], "only_one": []}}]}
@@ -206,8 +207,50 @@ def test_stage3_without_stage2s_hand_over_still_works(tmp_path):
         s3.event(99)
 
 
+def test_sources_open_only_after_your_thoughts_are_saved(tmp_path):
+    s3 = _stage3(tmp_path)
+    key = s3.options(4)[0]["key"]
+    with pytest.raises(ValueError, match="thoughts first"):
+        s3.add_source(4, key)
+    s3.save_notes(4, "   ", "typed")                  # blank thoughts do not count
+    with pytest.raises(ValueError, match="thoughts first"):
+        s3.add_source(4, key)
+    s3.save_notes(4, "Shelters.", "typed")           # a single line is enough
+    assert s3.add_source(4, key)["n"] == 1
+
+
+def test_matches_your_thoughts_reads_only_the_visible_text(tmp_path):
+    s3 = _stage3(tmp_path)
+    # words about writing ("outlets", "sources") and the headline's words ("harbour", "storm") match nothing on their own
+    s3.save_notes(4, "I want to know what the outlets and sources say about the harbour storm.", "typed")
+    assert not [o["text"] for o in s3.options(4) if o["matches_notes"]]
+    s3.save_notes(4, "I want to look at the shelters, and whether the homes figure is right.", "typed")
+    hits = {(o["kind"], o["text"]) for o in s3.options(4) if o["matches_notes"]}
+    assert ("agreed", "Two shelters opened") in hits                  # "shelters" meets "shelters"
+    assert ("conflict", "Number of homes damaged") in hits            # "homes" meets "homes"
+    assert ("claim", "300 homes were damaged") in hits
+    assert ("agreed", "The ferry stopped for a day") not in hits
+    assert ("post", "Drone video of the quay") not in hits
+    assert cite.matches_notes("office", "Russia struck the ICRC offices") and not cite.matches_notes("storm", "Storm hits", "Storm hits")
+    assert cite.matches_notes("How many casualties?", "Casualty figures") and cite.matches_notes("damage", "homes damaged")
+    assert not cite.matches_notes("the Red Cross offices", "a smaller crossing")          # word endings are not over-cut
+    assert not cite.matches_notes("the Red Cross", "red lines") and cite.matches_notes("the Red Cross", "Red Cross staff")
+    s3.save_notes(4, "Why do the accounts differ? What do residents say?", "typed")          # cue words mark whole groups
+    hits = {o["kind"] for o in s3.options(4) if o["matches_notes"]}
+    assert hits == {"conflict", "post"}
+
+
+def test_independence_says_when_an_outlet_has_no_owner_entered(tmp_path):
+    s3 = _stage3(tmp_path)
+    opts = {(o["kind"], o["text"]): o for o in s3.options(4)}
+    ferry = opts[("agreed", "The ferry stopped for a day")]
+    assert ferry["label_suggested"] == "two_plus_independent" and ferry["detail"]["owners_missing"] == ["Herald"]
+    assert opts[("agreed", "Two shelters opened")]["detail"]["owners_missing"] == []     # both owners entered
+
+
 def test_sources_keep_their_numbers_and_removed_ones_block_checked(tmp_path):
     s3 = _stage3(tmp_path)
+    s3.save_notes(4, "The storm's damage and the shelters.", "typed")
     keys = [o["key"] for o in s3.options(4)]
     assert s3.add_source(4, keys[0])["n"] == 1 and s3.add_source(4, keys[1])["n"] == 2
     s3.remove_source(4, 1)

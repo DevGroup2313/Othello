@@ -44,3 +44,6 @@ pre.out { white-space: pre-wrap; word-break: break-word; max-height: 380px; over
 .radios label { display: inline-flex; gap: 5px; align-items: center; }
 .doc { margin-top: 12px; }
 .mine { border-left: 3px solid var(--accent); padding-left: 10px; }
+
+.locked { padding: .8rem 1rem; border: 1px dashed var(--line); border-radius: 8px; background: var(--bg); }
+.owners { margin-top: .3rem; }

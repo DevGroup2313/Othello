@@ -145,12 +145,17 @@ Opening an event shows its workspace, with five steps above:
 1. **Choose an event and note your thoughts.** A free draft of how you want to approach the event: the angle, what
    matters, what you want to find out. You can type it or speak it with Handy (the box says which). Nothing here is
    published. It guides your choice of sources, which are marked "matches your thoughts", and a model that writes
-   for you follows it.
-2. **Choose sources and labels.** Everything Stages 1 and 2 found can be cited: points several outlets reported the
+   for you follows it. The marker compares words, not meaning: it leaves out the words in the event's headline and
+   words about writing ("source", "outlet"), and a few words mark a whole group ("differ" marks the points where
+   outlets differ; "residents" or "witnesses" marks posts). Something marked may not fit, and something unmarked may.
+2. **Choose sources and labels.** This step opens once your thoughts are saved, even as a single line; the Stage 3
+   helper refuses sources before then. Everything Stages 1 and 2 found can be cited: points several outlets reported the
    same way, where outlets differ, points only one outlet reported, every claim, saved posts and videos, and whole
    articles. Each source you choose gets a number, [1], [2] and so on, and a label suggested from Stage 1's
    comparison: "Two or more independent sources", "Single source", "Conflicting accounts" or "Social media, not
-   confirmed". Outlets with the same owner count once. You can change any label. Every work behind a source has its
+   confirmed". Outlets with the same owner count once. Owners come from Stage 1's outlet profiles, where they are
+   optional: an outlet with no owner entered counts as its own owner, and the page says "no owner entered" beside any
+   point marked independent for that reason. You can change any label. Every work behind a source has its
    link, so each article, post and video can be opened from the workspace. You can add a reporter's name or a date.
 3. **Choose what to write, and write it.** First choose a full story draft, a fact sheet, or both.
    * **Fact sheet:** a model writes it, from your chosen sources only, following your thoughts. The model is the
@@ -304,7 +309,7 @@ instead.
 python -m pytest v2/tests
 ```
 
-Fifty tests run. One test covers the whole path: real helper programs, the real Clavis service, three stand-in news
+Fifty-three tests run. One test covers the whole path: real helper programs, the real Clavis service, three stand-in news
 sites and a stand-in model. It signs in, goes from collection to the Stage 2 brief, then through Stage 3 (thoughts,
 sources, fact sheet, story, checks, export), and checks the keys, the hand-over files, that no article text is
 stored and that each record names the person. `v2/tests/test_stage3.py` checks the citations, the reference list,

@@ -427,8 +427,45 @@ def keep_suggestion(body: str, s: dict) -> tuple[bool, str]:
     return True, ""
 
 
-def notes_overlap(notes: str, text: str) -> int:
-    return len(set(words(notes)) & set(words(text)))
+# words people use to talk about their plans, which say nothing about the event itself
+PLAN_WORDS = set("""want wants like focus need needs look find give gives think angle story write writing article articles
+source sources outlet outlets report reports reported reporting figure figures know question questions point points
+thing things way ways make use""".split())
+
+
+def stem(word: str) -> str:
+    """A rough base form, so "offices" meets "office", "damaged" meets "damage" and "casualties" meets "casualty"."""
+    if len(word) > 4 and word.endswith("ies"):
+        return word[:-3] + "y"
+    for end in ("ed", "s"):          # not "ing": "crossing" is not about a cross, nor "timing" about time
+        if len(word) > len(end) + 2 and word.endswith(end) and not word.endswith("ss"):
+            word = word[: -len(end)]
+            break
+    return word[:-1] if len(word) > 4 and word.endswith("e") else word
+
+
+# words in your thoughts that point to a whole group rather than to a topic
+CUES = {"conflict": set("""differ differs differed different difference differences conflict conflicting conflicts disagree
+disagreement contradict contradicts contradiction discrepancy vary varies""".split()),
+        "post": set("""resident residents witness witnesses eyewitness eyewitnesses locals social posts post video videos
+footage tiktok youtube instagram facebook reddit""".split())}
+
+
+def note_words(text: str, leave_out: set[str] = frozenset()) -> set[str]:
+    return {stem(w) for w in words(text) if w not in PLAN_WORDS} - leave_out
+
+
+def matches_notes(notes: str, visible: str, headline: str = "", kind: str = "") -> bool:
+    """True when the visible text of something you can cite shares a word with your thoughts. Words in the event's
+    headline are left out, because nearly everything about the event shares them; so are words about writing itself
+    ("source", "outlet"). A few cue words mark a whole group: "differ" marks the points where outlets differ, and
+    "residents" or "witnesses" marks posts. It matches words, not meaning: "death toll" does not meet "people killed"."""
+    if kind in CUES and CUES[kind] & set(words(notes)):
+        return True
+    common = note_words(headline)
+    shared = note_words(notes, common) & note_words(visible, common)
+    # one short word on its own ("red" without "cross") is too weak
+    return len(shared) >= 2 or any(len(w) >= 4 for w in shared)
 
 
 def today_iso() -> str:

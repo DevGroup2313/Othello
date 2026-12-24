@@ -187,9 +187,14 @@ class Stage3:
                     names.setdefault(a["outlet"].lower().removeprefix("www."), a["outlet_name"])
         return lambda d: names.get(str(d or "").lower().removeprefix("www."), d)
 
+    def owners(self) -> dict[str, str]:
+        """The owner a person entered for each outlet in Stage 1's outlet profiles (outlets with none are left out)."""
+        return {o["domain"]: o["owner_group"] for o in self.inbox1().get("outlets") or []
+                if o.get("domain") and str(o.get("owner_group") or "").strip()}
+
     def groups(self):
-        """An outlet's owner group (outlets in one group count once), from Stage 1's outlet profiles."""
-        g = {o["domain"]: (o.get("owner_group") or o["domain"]) for o in self.inbox1().get("outlets") or [] if o.get("domain")}
+        """An outlet's owner group (outlets in one group count once). An outlet with no owner entered counts as its own."""
+        g = self.owners()
         return lambda d: g.get(d, d)
 
     def events(self) -> list[dict]:
@@ -250,7 +255,7 @@ class Stage3:
 
     def options(self, eid: int) -> list[dict]:
         e = self.event(eid)
-        nm, group, refs = self.namer(), self.groups(), self.refs(eid)
+        nm, group, refs, owned = self.namer(), self.groups(), self.refs(eid), self.owners()
         notes = (self.piece(eid) or {}).get("notes") or ""
         # an outlet the comparing model misspelt is matched to the address it was given, as Stage 1 now does itself
         # (comparisons saved before that fix still carry the slip)
@@ -285,9 +290,12 @@ class Stage3:
             outlets = [o for o in dict.fromkeys(it.get("outlets") or []) if o]
             independent = len({group(o) for o in outlets})
             label = "two_plus_independent" if independent >= 2 else "single_source"
-            agreed.append((set(words(it.get("claim", ""))), set(outlets), label))
+            # where no owner was entered, an outlet counts as its own owner: the page says so beside the label
+            missing = [nm(o) for o in outlets if o not in owned]
+            agreed.append((set(words(it.get("claim", ""))), set(outlets), label, missing))
             opts.append({"key": "agreed:" + _h(it.get("claim")), "kind": "agreed", "text": it.get("claim") or "",
-                         "detail": {"outlets": outlets, "outlet_names": [nm(o) for o in outlets], "independent": independent},
+                         "detail": {"outlets": outlets, "outlet_names": [nm(o) for o in outlets], "independent": independent,
+                                    "owners_missing": missing},
                          "refs": outlet_refs(outlets, it.get("claim") or ""), "label_suggested": label})
         conflicts = []
         for it in comp.get("conflicts") or []:
@@ -306,14 +314,16 @@ class Stage3:
                          "label_suggested": "single_source"})
         for c in e.get("claims") or []:
             ws, o = set(words(c.get("text", ""))), c.get("outlet")
-            label = "single_source"
+            label, missing = "single_source", []
             if any(o in outs and jaccard(ws, cw) >= 0.2 for cw, outs in conflicts):
                 label = "conflicting"
             else:
-                label = next((lab for aw, outs, lab in agreed if o in outs and jaccard(ws, aw) >= 0.35), label)
+                label, missing = next(((lab, mis) for aw, outs, lab, mis in agreed if o in outs and jaccard(ws, aw) >= 0.35),
+                                      (label, missing))
             key = "a:" + str(c.get("url"))
             opts.append({"key": "claim:" + _h(c.get("url"), c.get("text")), "kind": "claim", "text": c.get("text") or "",
                          "detail": {"outlet": o, "outlet_name": nm(o), "quote": c.get("quote"), "number": c.get("number"),
+                                    "owners_missing": missing,
                                     "who": c.get("who"), "claim_kind": c.get("kind"), "grounded": c.get("grounded")},
                          "refs": [key] if key in refs else [], "label_suggested": label})
         for p in self.posts(eid):
@@ -331,10 +341,19 @@ class Stage3:
                          "detail": {"outlet": a.get("outlet"), "outlet_name": nm(a.get("outlet")), "headline": a.get("headline"),
                                     "published_at": a.get("published_at")},
                          "refs": ["a:" + a["url"]], "label_suggested": "single_source"})
-        short = len(words(notes)) <= 4
         for o in opts:
-            o["matches_notes"] = bool(notes) and cite.notes_overlap(notes, o["text"] + " " + json.dumps(o["detail"])) >= (1 if short else 2)
+            o["matches_notes"] = bool(notes.strip()) and cite.matches_notes(notes, self.visible(o), e.get("title") or "", o["kind"])
         return opts
+
+    @staticmethod
+    def visible(o: dict) -> str:
+        """The words the page shows for something you can cite: its text, the outlets or author named, each outlet's
+        version and any quote. Othello's own field names are never part of it."""
+        d = o.get("detail") or {}
+        parts = [o.get("text") or "", d.get("outlet_name") or "", d.get("author") or "", d.get("quote") or "",
+                 d.get("who") or "", " ".join(d.get("outlet_names") or [])]
+        parts += [f"{v.get('outlet_name') or ''} {v.get('says') or ''}" for v in d.get("versions") or []]
+        return " ".join(str(x) for x in parts)
 
     # -------------------------------------------------- the piece: notes, plan, sources
 
@@ -379,6 +398,8 @@ class Stage3:
         return out
 
     def add_source(self, eid: int, key: str) -> dict:
+        if not str((self.piece(eid) or {}).get("notes") or "").strip():
+            raise ValueError("Save your thoughts first (step 1). Sources come after them.")
         self._ensure(eid)
         old = self.one("SELECT * FROM sources WHERE event_id = ? AND key = ?", (eid, key))
         if old:
