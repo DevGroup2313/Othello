@@ -548,6 +548,22 @@ def test_an_outlet_the_model_misspells_is_matched_so_its_flag_is_kept(tmp_path):
     assert [f["domain"] for f in flagged] == ["cc.example"]   # before, the slip meant no flag was recorded to review
 
 
+def test_a_message_from_clavis_reaches_the_page_without_a_code_name(tmp_path):
+    from v2.common.clients import ServiceError
+    from v2.common.server import App
+    app = App(tmp_path)
+
+    @app.route("POST", "/api/browse")
+    def browse(body, q):
+        raise ServiceError("Clavis's window is not open, so it cannot browse")
+    server = app.serve()
+    try:
+        code, r = call({"url": f"http://127.0.0.1:{app.port}"}, "/api/browse", {}, token=app.token)
+        assert code == 502 and r["error"] == "Clavis's window is not open, so it cannot browse"   # no "ServiceError:"
+    finally:
+        server.shutdown()
+
+
 def test_a_figure_written_as_a_word_in_the_article_still_counts():
     text = "Three Iranians and an Iraqi were killed in the strike, officials said."
     assert prompts.grounded({"number": "3"}, text)

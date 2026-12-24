@@ -73,7 +73,7 @@ function drawSteps() {
       buttons: e ? [["All events", () => choose(null), true]] : [] },
     { n: 2, title: "Search and save posts", done: n > 0, words: !!e,
       what: !e ? "Choose an event first." : n ? `${plural(n, "post")} saved (` + Object.entries(bySite).map(([k, v]) => `${v} from ${SITE[k] || k}`).join(", ") + ")."
-        : "No posts saved yet. Search words:",
+        : "No posts saved yet.",
       buttons: e ? [["Search on X", () => browse(e.id, "x")], ["Search on TikTok", () => browse(e.id, "tiktok")]] : [], off: !e },
     { n: 3, title: "Read the saved posts", done: n > 0 && read === n,
       what: !e ? "Choose an event first." : !n ? "Save posts first." : `${read} of ${plural(n, "post")} read.`,
@@ -100,12 +100,17 @@ function drawSteps() {
   }));
 }
 
+// The search words wrap onto more lines and the box grows with them, so every word stays in view, however narrow
+// the window. Enter searches X, as before; the words are sent on one line.
 function wordsInput(e) {
-  const input = h("input", { class: "wide", "aria-label": "Search words", value: wordsFor[e.id] ?? e.search_words });
-  input.addEventListener("input", () => { wordsFor[e.id] = input.value; });
-  input.addEventListener("keydown", ev => { if (ev.key === "Enter") browse(e.id, "x"); });
-  return input;
+  const box = h("textarea", { id: "search-words", class: "words", rows: 1, spellcheck: "false", value: wordsFor[e.id] ?? e.search_words });
+  box.addEventListener("input", () => { wordsFor[e.id] = box.value; fitWords(box); });
+  box.addEventListener("keydown", ev => { if (ev.key === "Enter") { ev.preventDefault(); browse(e.id, "x"); } });
+  requestAnimationFrame(() => fitWords(box));
+  return h("label", { class: "words" }, h("span", {}, "Search words (you can change them)"), box);
 }
+function fitWords(box) { box.style.height = "auto"; box.style.height = box.scrollHeight + 2 + "px"; }
+addEventListener("resize", () => { const box = document.getElementById("search-words"); if (box) fitWords(box); });
 
 async function browse(eventId, site) {
   const e = D.events.find(x => x.id === eventId);

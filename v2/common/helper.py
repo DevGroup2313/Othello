@@ -9,7 +9,7 @@ import time
 import traceback
 from pathlib import Path
 
-from .clients import Clavis, Models
+from .clients import Clavis, Models, ServiceError
 from .record import Record
 from .sandbox import Sandbox
 from .server import App
@@ -58,7 +58,9 @@ class Jobs:
                 self.last = {**self.current, "status": "done", "result": result}
             except Exception as e:
                 traceback.print_exc()
-                self.last = {**self.current, "status": "failed", "error": f"{type(e).__name__}: {e}"}
+                # a message from Clavis, the model gateway or a check is shown as it is; anything unexpected keeps its kind
+                plain = isinstance(e, (ServiceError, ValueError, PermissionError))
+                self.last = {**self.current, "status": "failed", "error": str(e) if plain else f"{type(e).__name__}: {e}"}
                 self.record.add("job_failed", "system", job=name, error=str(e))
             finally:
                 self.current = None

@@ -15,6 +15,8 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Callable
 
+from .clients import ServiceError
+
 COMMON_PAGE = Path(__file__).resolve().parent / "page"
 CSP = ("default-src 'self'; img-src 'self' data: https:; style-src 'self'; script-src 'self'; connect-src 'self'; "
        "frame-src http://127.0.0.1:*; frame-ancestors http://127.0.0.1:*; base-uri 'none'; form-action 'self'")
@@ -105,6 +107,8 @@ class App:
                     self._json(e.status, {"error": str(e)})
                 except (ValueError, PermissionError) as e:
                     self._json(400 if isinstance(e, ValueError) else 403, {"error": str(e)})
+                except ServiceError as e:   # Clavis or the model gateway said no, in words meant for a person
+                    self._json(502, {"error": str(e)})
                 except Exception as e:
                     traceback.print_exc()
                     self._json(500, {"error": f"{type(e).__name__}: {e}"})
