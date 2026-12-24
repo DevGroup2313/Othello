@@ -131,6 +131,64 @@ def selftest(program: Path, model: list[Path], label: str) -> dict:
     return data
 
 
+def place_windows_config(program: Path) -> Path:
+    """Put the .NET Framework's settings beside the Windows program (see packaging/windows/app.exe.config)."""
+    target = program.with_name(program.name + ".config")
+    shutil.copy2(ROOT / "packaging" / "windows" / "app.exe.config", target)
+    return target
+
+
+def as_downloaded(portable: Path, folder: Path) -> Path:
+    """Take the app out of the portable .zip and mark every file the way Windows marks files taken out of a downloaded
+    .zip (a Zone.Identifier mark, zone 3: the internet). Returns the folder the app is in."""
+    if folder.exists():
+        shutil.rmtree(folder)
+    with zipfile.ZipFile(portable) as z:
+        z.extractall(folder)
+    for path in [p for p in folder.rglob("*") if p.is_file()]:
+        if path.is_file():
+            with open(str(path) + ":Zone.Identifier", "w", encoding="ascii", newline="\r\n") as f:
+                f.write("[ZoneTransfer]\nZoneId=3\n")
+    return folder
+
+
+def check_window(program: Path, label: str, must_load: bool = True) -> dict:
+    """Run the app's --check-window: load the window library, then open a small window. The library must load;
+    whether a window opens on a build machine is reported (they may have no screen to draw on)."""
+    report = BUILD / f"selftest-window-{label}.json"
+    report.unlink(missing_ok=True)
+    cmd = [program, "--check-window", "--report", report]
+    print("+", " ".join(str(c) for c in cmd), flush=True)
+    try:
+        subprocess.run([str(c) for c in cmd], timeout=300)
+    except subprocess.TimeoutExpired:
+        pass
+    data = json.loads(report.read_text(encoding="utf-8")) if report.exists() else {"ok": False, "error": "no report written"}
+    print(f"window check, {label}:", json.dumps(data, indent=2), flush=True)
+    if must_load and not data.get("library_loads"):
+        raise SystemExit(f"the window library did not load in the {label} app: {data.get('error')}")
+    if not data.get("window_opens"):
+        print(f"NOTE: no window opened in the {label} app: {data.get('window_error') or data.get('error')}", flush=True)
+    return data
+
+
+def windows_window_checks(program: Path, portable: Path, label: str) -> None:
+    """The checks 0.2.0 lacked: the window library loads in the built app and in a copy marked as downloaded.
+    The marked copy is also tried once without the settings file, to show that the mark is what stops it."""
+    check_window(program, label)
+    folder = as_downloaded(portable, BUILD / f"downloaded-{label}")
+    copy = folder / program.parent.name / program.name
+    config = copy.with_name(copy.name + ".config")
+    aside = config.with_name(config.name + ".aside")
+    config.rename(aside)
+    without = check_window(copy, f"{label}-downloaded-without-settings", must_load=False)
+    aside.rename(config)
+    print("without the settings file, the marked copy's window library", "LOADS" if without.get("library_loads") else
+          f"DOES NOT LOAD ({without.get('error')})", flush=True)
+    check_window(copy, f"{label}-downloaded")
+    shutil.rmtree(folder, ignore_errors=True)
+
+
 def package_mac(version: str, platform: str) -> Path:
     staging = BUILD / "dmg"
     if staging.exists():
@@ -156,6 +214,7 @@ def package_windows(version: str, model: list[Path]) -> list[Path]:
         raise SystemExit("Inno Setup (ISCC.exe) is not installed")
     run([iscc, "/Qp", f"/DAppVersion={version}", f"/DSourceDir={DIST / 'Othello'}", f"/DOutputDir={OUT}",
          f"/DIconFile={BUILD / 'icons' / 'othello.ico'}", ROOT / "packaging" / "windows" / "othello.iss"])
+    windows_window_checks(DIST / "Othello" / "Othello.exe", portable, "windows")
     setup = OUT / f"Othello-Setup-{version}.exe"
     # Install it for this user, test the installed copy, then remove it again.
     place = Path(os.environ["LOCALAPPDATA"]) / "Programs" / "Othello"
@@ -164,6 +223,7 @@ def package_windows(version: str, model: list[Path]) -> list[Path]:
     if not (installed.exists() and (place / "engine" / "llama-server.exe").exists()):
         raise SystemExit(f"the installer did not put the app and its engine in {place}")
     selftest(installed, model, "windows-installed")
+    check_window(installed, "windows-installed")
     uninstaller = place / "unins000.exe"
     run([uninstaller, "/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART"])
     return [setup, portable]
@@ -193,6 +253,8 @@ def main() -> None:
     run([sys.executable, "-m", "PyInstaller", "--noconfirm", "--clean", "--distpath", DIST, "--workpath", BUILD / "pyinstaller",
          ROOT / "packaging" / "othello.spec"], env=env)
     place_engine(args.platform, engine)
+    if args.platform.startswith("windows"):
+        place_windows_config(app_program(args.platform))
     model = test_model(BUILD / "test-model")
     selftest(app_program(args.platform), model, args.platform)
     if args.skip_package:

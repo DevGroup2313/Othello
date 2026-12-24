@@ -25,7 +25,8 @@ sys.path.insert(0, str(ROOT / "packaging"))
 sys.path.insert(0, str(ROOT))
 
 
-from build_app import BUILD, NAMES, notices, run, test_model  # noqa: E402
+from build_app import (BUILD, NAMES, check_window, notices, place_windows_config, run, test_model,  # noqa: E402
+                       windows_window_checks)
 
 NAME = "Othello v2"
 DIST = ROOT / "dist-v2"
@@ -121,6 +122,7 @@ def package_windows(model: list[Path]) -> list[Path]:
         for path in sorted(app_dir("windows-x64").rglob("*")):
             if path.is_file():
                 z.write(path, Path(NAME) / path.relative_to(app_dir("windows-x64")))
+    windows_window_checks(app_program("windows-x64"), portable, "v2-windows")
     iscc = shutil.which("iscc") or next((str(p) for p in (Path(os.environ.get("ProgramFiles(x86)", "")) / "Inno Setup 6" / "ISCC.exe",
                                                          Path(os.environ.get("ProgramFiles", "")) / "Inno Setup 6" / "ISCC.exe")
                                         if p.is_file()), None)
@@ -137,6 +139,7 @@ def package_windows(model: list[Path]) -> list[Path]:
             and (place / "_internal" / "clavis-othello" / "platforms" / "desktop" / "service.py").exists()):
         raise SystemExit(f"the installer did not put the app, its engine and Clavis in {place}")
     selftest(installed, model, "windows-installed")
+    check_window(installed, "v2-windows-installed")
     run([place / "unins000.exe", "/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART"])
     return [setup, portable]
 
@@ -163,6 +166,8 @@ def main() -> None:
     run([sys.executable, "-m", "PyInstaller", "--noconfirm", "--clean", "--distpath", DIST, "--workpath", BUILD / "pyinstaller-v2",
          ROOT / "packaging" / "othello_v2.spec"], env=env)
     place_engine(args.platform, engine)
+    if args.platform.startswith("windows"):
+        place_windows_config(app_program(args.platform))
     model = [] if args.no_model else test_model(BUILD / "test-model")
     selftest(app_program(args.platform), model, args.platform)
     if args.skip_package:

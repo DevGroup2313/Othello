@@ -831,8 +831,12 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--no-window", action="store_true", help="serve only (for tests)")
     parser.add_argument("--selftest", action="store_true", help="check the app without opening a window")
     parser.add_argument("--engine-chat", nargs="+", help="selftest: a small chat model (and its projector) to run")
-    parser.add_argument("--report", help="selftest: also write the report to this file")
+    parser.add_argument("--check-window", action="store_true", help="check that Othello's own window can open, then stop")
+    parser.add_argument("--report", help="selftest and check-window: also write the report to this file")
     args = parser.parse_args(argv)
+    if args.check_window:
+        from othello.window_check import check_window
+        return check_window(args.report)
     if args.selftest:
         from v2.selftest import selftest
         return selftest(args.engine_chat, args.report)
@@ -849,6 +853,14 @@ def main(argv: list[str] | None = None) -> int:
             while True:
                 time.sleep(3600)
         else:
+            from othello.window_check import load_window_library, open_in_browser_instead
+            try:
+                load_window_library()
+            except Exception as exc:     # Othello still works in the browser; say why, in plain words
+                open_in_browser_instead(url, exc, "Othello", details=host.host_dir / "window-error.txt",
+                                        missing="Parts that need Othello's own window, such as the research windows "
+                                                "for social media and choosing a file, do not work in the browser.")
+                return 1
             import webview
             try:
                 webview.settings["ALLOW_DOWNLOADS"] = True   # Stage 3's exports can also be saved where you choose

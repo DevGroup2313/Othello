@@ -142,10 +142,20 @@ def run_app(data_dir: Path | None, port: int | None) -> int:
     config = load_config(data_dir)
     log_path = _setup_logging(config.data_dir)
     log.info("Othello desktop starting; data folder %s", config.data_dir)
+    from .window_check import load_window_library, message_box, open_in_browser_instead
+    try:
+        load_window_library()
+        window_problem = None
+    except Exception as exc:          # 0.2.0 failed here without a word when Windows blocked the window's files
+        log.exception("the window library could not load")
+        window_problem = exc
     import webview
 
     lock = SingleInstance(config.data_dir)
     if not lock.acquire():
+        if window_problem is not None:
+            message_box(APP_NAME, "Othello is already open. Only one Othello can use the data folder at a time.")
+            return 1
         webview.create_window(APP_NAME, html="<body style='font-family:sans-serif;padding:2rem'><h2>Othello is already "
                                              "open</h2><p>Use the window that is already open. Only one Othello can "
                                              "use the data folder at a time.</p></body>", width=480, height=220)
@@ -164,6 +174,10 @@ def run_app(data_dir: Path | None, port: int | None) -> int:
             raise RuntimeError(f"The Othello server did not start. See {log_path}.")
         url = f"http://127.0.0.1:{chosen}/"
         log.info("server ready at %s", url)
+        if window_problem is not None:
+            open_in_browser_instead(url, window_problem, APP_NAME, details=config.data_dir / "logs" / "window-error.txt")
+            server.stop()
+            return 1
         webview.settings["ALLOW_DOWNLOADS"] = False  # files are saved through Othello itself
         webview.settings["OPEN_EXTERNAL_LINKS_IN_BROWSER"] = True
         window = webview.create_window(APP_NAME, url, width=1320, height=880, min_size=(900, 600),
@@ -185,7 +199,7 @@ def run_app(data_dir: Path | None, port: int | None) -> int:
                                   width=560, height=240)
             webview.start()
         except Exception:
-            pass
+            message_box(APP_NAME, f"Othello could not start. The details are in {crash}.")
         return 1
     finally:
         lock.release()
@@ -339,8 +353,12 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--selftest", action="store_true", help="check the app without opening a window")
     parser.add_argument("--engine-chat", nargs="+", help="selftest: a small chat model (and its projector) to run")
     parser.add_argument("--engine-embed", help="selftest: a small embedding model to run")
-    parser.add_argument("--report", help="selftest: also write the report to this file")
+    parser.add_argument("--check-window", action="store_true", help="check that Othello's own window can open, then stop")
+    parser.add_argument("--report", help="selftest and check-window: also write the report to this file")
     args, _unknown = parser.parse_known_args(argv)  # macOS may add its own arguments
+    if args.check_window:
+        from .window_check import check_window
+        return check_window(args.report)
     if args.selftest:
         if sys.stderr is not None:
             logging.basicConfig(level=logging.WARNING)

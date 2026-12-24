@@ -48,7 +48,8 @@ def imports_of(path: Path) -> set[str]:
 
 
 hiddenimports = [m for m in collect_submodules("v2") if not m.startswith(("v2.tests", "v2.eval"))]
-hiddenimports += ["othello.engine", "othello.models.builtin", "othello.models.providers", "othello.collectors.rss"]
+hiddenimports += ["othello.engine", "othello.models.builtin", "othello.models.providers", "othello.collectors.rss",
+                  "othello.window_check"]
 hiddenimports += sorted(set().union(*(imports_of(f) for f in CLAVIS_FILES)) - {"__future__", "webview"})
 
 for package in ("webview", "certifi"):
