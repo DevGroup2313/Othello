@@ -270,6 +270,59 @@ def test_sources_keep_their_numbers_and_removed_ones_block_checked(tmp_path):
     assert {e["who"] for e in entries} == {"Ada (ada)"}
 
 
+class PickModels:
+    """Models already set up, and a note of which model each call named."""
+    def __init__(self):
+        self.calls = []
+
+    def info(self):
+        return {"tasks": {"fact_sheet": "builtin/qwen3-4b-2507"},
+                "choices": [{"id": "builtin/qwen3-4b-2507", "how": "named in Settings"},
+                            {"id": "ollama/llama3.1:8b", "how": "named in Settings"}]}
+
+    def chat(self, task, system, user, **k):
+        self.calls.append((task, k.get("model")))
+        return {"text": '{"headline": "Storm", "summary": {"text": "Two shelters opened.", "sources": [1]}, "facts": []}',
+                "model": k.get("model") or "builtin/qwen3-4b-2507"}
+
+
+def test_whoever_writes_picks_the_model_from_those_set_up(tmp_path):
+    s3 = _stage3(tmp_path)
+    s3.models = PickModels()
+    s3.save_notes(4, "The shelters.", "typed")
+    s3.add_source(4, s3.options(4)[0]["key"])
+    s3.save_plan(4, "factsheet", None)
+    with pytest.raises(ValueError, match="not set up"):
+        s3.pick_model(4, "fact_sheet", "anthropic/claude-anything")
+    with pytest.raises(ValueError, match="fact sheet or the story draft"):
+        s3.pick_model(4, "writing_check", "ollama/llama3.1:8b")
+    s3.fact_sheet(4)                                              # no pick: Settings' choice (the gateway's default)
+    assert s3.pick_model(4, "fact_sheet", "ollama/llama3.1:8b")["fact_sheet"]["by"] == "Ada (ada)"
+    s3.fact_sheet(4)
+    s3.pick_model(4, "fact_sheet", "")                            # back to the Settings choice
+    s3.fact_sheet(4)
+    assert s3.models.calls == [("fact_sheet", None), ("fact_sheet", "ollama/llama3.1:8b"), ("fact_sheet", None)]
+    assert [e["details"]["model"] for e in s3.record.entries() if e["action"] == "model_picked"] == ["the Settings choice", "ollama/llama3.1:8b"]   # newest first
+
+
+def test_the_export_opens_once_every_text_is_checked(tmp_path):
+    s3 = _stage3(tmp_path)
+    assert s3.export_blockers(4) == ["Choose what to write first (step 3)."]
+    s3.save_notes(4, "The shelters.", "typed")
+    s3.add_source(4, s3.options(4)[0]["key"])
+    s3.save_plan(4, "both", "person")
+    assert s3.export_blockers(4) == ["The fact sheet is not written yet.", "The story is not written yet."]
+    s3.save_version(4, "story", "Headline\n\nTwo shelters opened [1].\n", "typed")
+    s3.save_version(4, "factsheet", "# Storm\n\n- Two shelters opened [1].\n", "typed")
+    s3.mark_checked(4, "story")
+    with pytest.raises(ValueError, match="fact sheet is not checked yet"):
+        s3.export(4, "md")
+    s3.mark_checked(4, "factsheet")
+    assert s3.export_blockers(4) == [] and "DRAFT" in s3.export(4, "md")["content"]
+    s3.save_version(4, "story", "Headline\n\nTwo shelters opened for families [1].\n", "typed")
+    assert s3.export_blockers(4) == ["The story has changed since it was checked."]
+
+
 def test_the_fact_sheet_keeps_only_items_with_real_sources():
     body = Stage3.render_fact_sheet({"headline": "Storm", "summary": {"text": "It flooded", "sources": [1, "2", 99]},
                                      "facts": [{"text": "Two shelters opened.", "sources": [1]}, {"text": "Invented", "sources": [7]},

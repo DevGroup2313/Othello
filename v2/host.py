@@ -54,6 +54,8 @@ TASKS = {
     "writing_check": "Stage 3: check spelling, grammar and clarity",
 }
 TEXT_TASKS = ("extract", "compare", "queries", "fact_sheet", "story_draft", "writing_check")
+# tasks where whoever writes picks the model in Stage 3, from the models already set up (Settings gives the default)
+CHOOSABLE = ("fact_sheet", "story_draft")
 DEFAULT_PROFILE = {
     # Stage 1 tasks: the smallest open model that kept quality on real news in v2/eval/RESULTS.md. Stage 2 can be
     # given screenshots, so it uses the model that can see pictures.
@@ -170,11 +172,44 @@ class Gateway:
             self._engine = engine.configure(Path(os.environ.get("OTHELLO_ENGINE_DATA") or Path.home() / "OthelloData"))
         return self._engine
 
+    def choices(self) -> list[dict]:
+        """The text models already set up, for a person to pick from in Stage 3: every model Settings names for a text
+        task, and the built-in models downloaded on this computer. Nothing is fetched from the internet to make it."""
+        seen, out = set(), []
+
+        def add(provider: str, model: str, how: str) -> None:
+            key = f"{provider}/{model}"
+            if model and key not in seen:
+                seen.add(key)
+                out.append({"id": key, "how": how})
+
+        for task in TEXT_TASKS:
+            m = self.profile()["models"][task]
+            if m["provider"] != "none":
+                add(m["provider"], m["model"], "named in Settings")
+        if self.factory is None:
+            try:
+                for m in self.engine().status()["models"]:
+                    if m["role"] == "chat" and m["downloaded"]:
+                        add("builtin", m["id"], "built in, downloaded on this computer")
+            except Exception:
+                pass
+        return out
+
     def chat(self, body: dict) -> dict:
         task = body.get("task")
         if task not in TASKS:
             raise ApiError(400, f"unknown task {task}")
         spec = self.profile()["models"][task]
+        pick = str(body.get("model") or "")
+        if pick:
+            # a person's pick: only for the Stage 3 writing tasks, and only a model already set up
+            if task not in CHOOSABLE:
+                raise ApiError(400, f"A model can be picked only for {', '.join(TASKS[t] for t in CHOOSABLE)}.")
+            if pick not in {c["id"] for c in self.choices()}:
+                raise ApiError(409, f"The model {pick} is not set up any more. Choose another in step 3, or ask an admin to set it up in Settings.")
+            provider, _, model = pick.partition("/")
+            spec = {"provider": provider, "model": model}
         if spec["provider"] == "none":
             raise ApiError(409, f"No model is set for “{TASKS[task]}”: this step is done by hand.")
         p = self._provider(spec["provider"])
@@ -374,13 +409,15 @@ class Host:
             """Which model does each task, so a stage's page can say so (and that it is chosen in Settings). No keys."""
             stage_of(headers)
             return {"tasks": {t: ("none" if m["provider"] == "none" else f"{m['provider']}/{m['model']}")
-                              for t, m in self.gateway.profile()["models"].items()}}
+                              for t, m in self.gateway.profile()["models"].items()},
+                    "choosable": list(CHOOSABLE), "choices": self.gateway.choices()}
 
         @g.route("POST", "/api/models/chat", open_route=True)
         def chat(body, q, headers):
             sid = stage_of(headers)
             out = self.gateway.chat(body)
-            self.record.add("model_call", sid, task=body.get("task"), model=out["model"], seconds=out["seconds"])
+            self.record.add("model_call", sid, task=body.get("task"), model=out["model"], seconds=out["seconds"],
+                            **({"picked_by_person": True} if body.get("model") else {}))
             return out
 
     # -------------------------------------------------- who is signed in

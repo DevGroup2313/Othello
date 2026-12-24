@@ -50,7 +50,10 @@ CREATE TABLE IF NOT EXISTS checked (event_id INTEGER NOT NULL, doc TEXT NOT NULL
   by TEXT NOT NULL, at TEXT NOT NULL, PRIMARY KEY (event_id, doc));
 CREATE TABLE IF NOT EXISTS exports (id INTEGER PRIMARY KEY, event_id INTEGER NOT NULL, format TEXT NOT NULL, file TEXT NOT NULL,
   versions TEXT NOT NULL, by TEXT NOT NULL, at TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS model_picks (event_id INTEGER NOT NULL, task TEXT NOT NULL, model TEXT NOT NULL, by TEXT, at TEXT,
+  PRIMARY KEY (event_id, task));
 """
+PICKABLE = {"fact_sheet": "the fact sheet", "story_draft": "the story draft"}
 
 DOCS = {"factsheet": "Fact sheet", "story": "Story"}
 MAKES = ("story", "factsheet", "both")
@@ -584,6 +587,36 @@ class Stage3:
         if not self.sources(eid, include_removed=False):
             raise ValueError("Choose at least one source first (step 2).")
 
+    # -------------------------------------------------- which model writes: the person's pick, or Settings' choice
+
+    def picks(self, eid: int) -> dict:
+        return {r["task"]: {"model": r["model"], "by": r["by"], "at": r["at"]}
+                for r in self.q("SELECT * FROM model_picks WHERE event_id = ?", (eid,))}
+
+    def pick_model(self, eid: int, task: str, model: str | None) -> dict:
+        """Whoever writes picks the model for the fact sheet or the story draft, from the models already set up.
+        An empty pick goes back to the model chosen in Settings."""
+        if task not in PICKABLE:
+            raise ValueError("A model can be picked for the fact sheet or the story draft only.")
+        self._ensure(eid)
+        model = str(model or "").strip()
+        if not model:
+            self.x("DELETE FROM model_picks WHERE event_id = ? AND task = ?", (eid, task))
+        else:
+            try:
+                ids = {c["id"] for c in self.models.info().get("choices") or []}
+            except Exception as e:
+                raise ValueError(f"Othello could not list the models that are set up: {e}")
+            if model not in ids:
+                raise ValueError(f"The model {model} is not set up. Choose one from the list, or ask an admin to set it up in Settings.")
+            self.x("INSERT OR REPLACE INTO model_picks (event_id, task, model, by, at) VALUES (?, ?, ?, ?, ?)",
+                   (eid, task, model, self.who(), now()))
+        self.record.add("model_picked", self.who(), event=eid, task=task, model=model or "the Settings choice")
+        return self.picks(eid)
+
+    def picked(self, eid: int, task: str) -> str | None:
+        return (self.picks(eid).get(task) or {}).get("model")
+
     def can_write_fact_sheet(self, eid: int) -> dict:
         p = self.piece(eid) or {}
         if p.get("make") not in ("factsheet", "both"):
@@ -605,7 +638,7 @@ class Stage3:
         self.progress(0, 1, "A model is writing the fact sheet")
         user = (f"Event: {e['title']}\n\nSources:\n{self._listing(eid)}\n\nThe writer's notes:\n"
                 f"{(p.get('notes') or '').strip() or '(none: write a neutral fact sheet)'}")
-        reply = self.models.chat("fact_sheet", FACT_SYSTEM, user, max_tokens=2000)
+        reply = self.models.chat("fact_sheet", FACT_SYSTEM, user, max_tokens=2000, **self._pick_kw(eid, "fact_sheet"))
         data = parse_json_reply(reply["text"])
         if not isinstance(data, dict):
             raise ValueError("the model did not answer in the expected form")
@@ -686,7 +719,8 @@ class Stage3:
                 + (f"Fact sheet (its numbers are the same sources):\n{sheet['body']}\n\n" if sheet else "")
                 + f"The writer's notes:\n{(p.get('notes') or '').strip() or '(none: write a neutral, factual story)'}\n\n"
                 "Write the draft now.")
-        reply = self.models.chat("story_draft", STORY_SYSTEM, user, json_mode=False, max_tokens=1800, temperature=0.3)
+        reply = self.models.chat("story_draft", STORY_SYSTEM, user, json_mode=False, max_tokens=1800, temperature=0.3,
+                                 **self._pick_kw(eid, "story_draft"))
         text = re.sub(r"<think>.*?</think>", "", reply["text"] or "", flags=re.S).strip()
         text = re.sub(r"^```\w*\s*|\s*```$", "", text).strip()
         text = re.sub(r"\n{3,}", "\n\n", "\n".join(line.rstrip() for line in text.splitlines()))
@@ -724,7 +758,8 @@ class Stage3:
                 "brief": (social.get("brief") or {}).get("summary") if social.get("brief") else None,
                 "piece": self.piece(eid) or {"event_id": eid, "notes": "", "notes_input": None, "make": None, "story_writer": None},
                 "options": self.options(eid), "sources": self.sources(eid), "refs": self.refs(eid), "docs": docs,
-                "summary": self.summary(eid), "labels": cite.LABELS,
+                "summary": self.summary(eid), "labels": cite.LABELS, "picks": self.picks(eid),
+                "export_blockers": self.export_blockers(eid),
                 "exports": self.q("SELECT * FROM exports WHERE event_id = ? ORDER BY id DESC LIMIT 5", (eid,))}
 
     def preview(self, eid: int, doc: str, body: str | None = None) -> dict:
@@ -732,6 +767,26 @@ class Stage3:
         text = body if body is not None else (v["body"] if v else "")
         rendered, cited = cite.render(text, self.cite_map(eid), "txt")
         return {"text": rendered, "references": cite.reference_list(cited, "txt")}
+
+    def _pick_kw(self, eid: int, task: str) -> dict:
+        m = self.picked(eid, task)
+        return {"model": m} if m else {}
+
+    def export_blockers(self, eid: int) -> list[str]:
+        """Why the export is not open yet: it opens once every text you chose to make is written and checked by you."""
+        make = (self.piece(eid) or {}).get("make")
+        if not make:
+            return ["Choose what to write first (step 3)."]
+        out = []
+        for d in {"story": ["story"], "factsheet": ["factsheet"], "both": ["factsheet", "story"]}[make]:
+            c = self.checked(eid, d) if self.latest(eid, d) else None
+            if not self.latest(eid, d):
+                out.append(f"The {DOCS[d].lower()} is not written yet.")
+            elif not c:
+                out.append(f"The {DOCS[d].lower()} is not checked yet.")
+            elif not c["current"]:
+                out.append(f"The {DOCS[d].lower()} has changed since it was checked.")
+        return out
 
     def docs_to_export(self, eid: int) -> list[str]:
         make = (self.piece(eid) or {}).get("make")
@@ -741,6 +796,9 @@ class Stage3:
     def export(self, eid: int, fmt: str) -> dict:
         if fmt not in ("md", "txt", "html"):
             raise ValueError("Choose Markdown, plain text or a web page.")
+        blockers = self.export_blockers(eid)
+        if blockers:
+            raise ValueError("The export opens once you have checked every text (step 4). " + " ".join(blockers))
         docs = self.docs_to_export(eid)
         if not docs:
             raise ValueError("There is nothing written to export yet.")

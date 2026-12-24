@@ -420,6 +420,16 @@ def test_the_whole_path_through_sandboxed_helpers_and_clavis(tmp_path, monkeypat
         assert call(s3, "/api/plan", {"event_id": eid, "make": "both"}, token=t3)[0] == 400     # say who writes the story
         assert call(s3, "/api/plan", {"event_id": eid, "make": "both", "story_writer": "person"}, token=t3)[0] == 200
         assert call(s3, "/api/draft", {"event_id": eid}, token=t3)[0] == 400                    # you chose to write it yourself
+        # whoever writes picks the fact sheet's model, but only from the models already set up
+        st3 = call(s3, "/api/state", token=t3)[1]
+        assert [c["id"] for c in st3["model_choices"]] == ["builtin/qwen3-4b-2507"]
+        assert call(s3, "/api/model", {"event_id": eid, "task": "fact_sheet", "model": "anthropic/any"}, token=t3)[0] == 400
+        assert call(s3, "/api/model", {"event_id": eid, "task": "writing_check", "model": "builtin/qwen3-4b-2507"}, token=t3)[0] == 400
+        assert call(s3, "/api/model", {"event_id": eid, "task": "fact_sheet", "model": "builtin/qwen3-4b-2507"},
+                    token=t3)[1]["picks"]["fact_sheet"]["model"] == "builtin/qwen3-4b-2507"
+        # the export stays shut until every text is written and checked
+        code, out = call(s3, "/api/export", {"event_id": eid, "format": "md"}, token=t3)
+        assert code == 400 and "not written yet" in out["error"]
         call(s3, "/api/factsheet", {"event_id": eid}, token=t3)
         assert wait_job(s3, t3)["status"] == "done"
         sheet = call(s3, f"/api/event?event_id={eid}", token=t3)[1]["docs"]["factsheet"]["versions"][0]
@@ -445,11 +455,16 @@ def test_the_whole_path_through_sandboxed_helpers_and_clavis(tmp_path, monkeypat
         call(s3, "/api/save", {"event_id": eid, "doc": "factsheet", "body": sheet["body"] + bad, "input": "typed"}, token=t3)
         code, out = call(s3, "/api/checked", {"event_id": eid, "doc": "factsheet"}, token=t3)
         assert code == 400 and "[7]" in out["error"]                                            # an unknown source blocks it
-        # step 5: export, with author-and-date citations and a reference list
+        # step 5: export, once every text is checked, with author-and-date citations and a reference list
+        code, out = call(s3, "/api/export", {"event_id": eid, "format": "md"}, token=t3)
+        assert code == 400 and "fact sheet is not checked yet" in out["error"]
+        assert call(s3, f"/api/event?event_id={eid}", token=t3)[1]["export_blockers"] == ["The fact sheet is not checked yet."]
+        call(s3, "/api/save", {"event_id": eid, "doc": "factsheet", "body": sheet["body"], "input": "typed"}, token=t3)
+        assert call(s3, "/api/checked", {"event_id": eid, "doc": "factsheet"}, token=t3)[0] == 200
         ex = call(s3, "/api/export", {"event_id": eid, "format": "md"}, token=t3)[1]
         md = ex["content"]
         assert "DRAFT: not for publication as it stands." in md and "Story: checked by Sam Writer (sam)" in md
-        assert "Fact sheet: not yet checked by a person." in md and "written by a model" in md and "1 spelling" in md
+        assert "Fact sheet: checked by Sam Writer (sam)" in md and "written by a model" in md and "1 spelling" in md
         assert "Two shelters opened for families (Courier, 2026; Gazette, 2026; Herald, 2026)." in md
         assert "@quaywatch (n.d.) posted" in md                                                 # named in the sentence
         assert "## References" in md and "@quaywatch. (n.d.). *Our whole street flooded, far more than 300 homes* [Post]. X. Retrieved" in md
@@ -472,6 +487,7 @@ def test_the_whole_path_through_sandboxed_helpers_and_clavis(tmp_path, monkeypat
         # every model call went through the host, which records which stage asked
         entries = host.record.entries()
         assert {e["who"] for e in entries if e["action"] == "model_call"} == {"stage1", "stage2", "stage3"}
+        assert [e["details"]["task"] for e in entries if e["action"] == "model_call" and e["details"].get("picked_by_person")] == ["fact_sheet"]
         assert host.record.verify()["ok"]
     finally:
         host.stop()

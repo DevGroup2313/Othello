@@ -114,7 +114,8 @@ function drawSteps() {
       what: !ev ? "Choose an event first." : !need.length ? "Write something first." : need.map(checkLine).join(". ") + ".",
       buttons: ev ? [["Go to the checks", () => go("sec-check"), true]] : [] },
     { n: 5, title: "Export", done: !!(ex && ex.current),
-      what: !ev ? "Choose an event first." : ex ? `Exported ${short(ex.at)} as ${FORMAT[ex.format]}${ex.current ? "" : "; the text has changed since"}.` : "Not exported yet.",
+      what: !ev ? "Choose an event first." : !checked ? (ex ? `Exported ${short(ex.at)} as ${FORMAT[ex.format]}; the text has changed since. Opens again once every text is checked.` : "Opens once every text is checked (step 4).")
+        : ex ? `Exported ${short(ex.at)} as ${FORMAT[ex.format]}${ex.current ? "" : "; the text has changed since"}.` : "Not exported yet.",
       buttons: ev ? [["Go to export", () => go("sec-export"), true]] : [] },
   ];
   stepsEl.style.setProperty("--n", steps.length);
@@ -377,11 +378,28 @@ function writeSection() {
       radios("writer-" + eid, [["person", "Me: typing, or speaking with Handy"], ["model", "A model, from the fact sheet and my sources"]],
         p.make === "both" ? p.story_writer : null, v => { delete planDraft[eid]; act("/api/plan", { event_id: eid, make: "both", story_writer: v }); }),
       planDraft[eid] ? h("div", { class: "small soft" }, "Choose who writes the story to save this choice.") : null] : null,
-    make === "factsheet" || make === "both" ? h("p", { class: "small" }, `Fact sheet: a model writes it from your sources only, following your thoughts. Model: ${modelName("fact_sheet")} (chosen in Settings, task “Stage 3: write the fact sheet”). You can correct it afterwards.`) : null,
+    make === "factsheet" || make === "both" ? [h("p", { class: "small" }, "Fact sheet: a model writes it from your sources only, following your thoughts. You can correct it afterwards."),
+      modelPicker("fact_sheet")] : null,
     make === "story" || (make === "both" && p.story_writer === "person") ? h("p", { class: "small" }, "Story: you write it, typed or spoken with Handy, with your sources beside it.") : null,
-    make === "both" && p.story_writer === "model" ? h("p", { class: "small" }, `Story: a model drafts it from the fact sheet and your sources. Model: ${modelName("story_draft")}. Then you edit it.`) : null);
+    make === "both" && p.story_writer === "model" ? [h("p", { class: "small" }, "Story: a model drafts it from the fact sheet and your sources. Then you edit it."),
+      modelPicker("story_draft")] : null);
   return section("sec-write", 3, "What to write, and who writes it",
     plan, p.make && !planDraft[eid] ? docOrder().map(editorBlock) : h("p", { class: "small soft" }, "Choose what you want to make first."));
+}
+
+// whoever writes picks the model, from the models already set up; Settings gives the default
+function modelPicker(task) {
+  const eid = W.event.id, pick = ((W.picks || {})[task] || {}).model || "";
+  // the Settings choice is the first line, so it is not listed again below it (unless it is the pick itself)
+  const all = (S && S.model_choices) || [], choices = all.filter(c => c.id !== modelName(task) || c.id === pick);
+  const gone = pick && !all.some(c => c.id === pick);
+  const sel = h("select", { "aria-label": task === "fact_sheet" ? "Model for the fact sheet" : "Model for the story draft",
+    onchange: ev => act("/api/model", { event_id: eid, task, model: ev.target.value }, "Model choice saved.") },
+    h("option", { value: "", selected: !pick || null }, `The Settings choice: ${modelName(task)}`),
+    choices.map(c => h("option", { value: c.id, selected: c.id === pick || null }, `${c.id} (${c.how})`)),
+    gone ? h("option", { value: pick, selected: true }, `${pick} (not set up any more)`) : null);
+  return h("div", { class: "row small picker" }, h("strong", {}, task === "fact_sheet" ? "Model for the fact sheet:" : "Model for the story draft:"), sel,
+    h("span", { class: "soft" }, "The list holds the models already set up: those named in Settings and the built-in models downloaded on this computer. An admin adds others in Settings."));
 }
 
 function editState(doc) {
@@ -556,18 +574,19 @@ function citationResults(r) {
 // 5. export
 function exportSection() {
   const eid = W.event.id, docs = docOrder().filter(d => W.docs[d].versions.length);
-  const unchecked = docs.filter(d => !(W.docs[d].checked && W.docs[d].checked.current));
+  const blockers = W.export_blockers || [];
   const ex = lastExport && lastExport.eid === eid ? lastExport : null;
   return section("sec-export", 5, "Export",
     h("p", { class: "small soft" }, "Every export says it is a draft, who checked it, and whether a model helped. Citations are written as (Author, Year), with a reference list and each source's label. Publishing stays outside Othello."),
-    !docs.length ? h("p", { class: "small soft" }, "Write something first (step 3).") : [
-      unchecked.length ? h("div", { class: "status" }, `${unchecked.map(d => DOCS[d]).join(" and ")} ${unchecked.length === 1 ? "is" : "are"} not checked yet: the export will say so.`) : null,
+    blockers.length ? h("div", { class: "locked" }, h("div", {}, "The export opens once you have checked every text (step 4)."),
+      h("ul", { class: "small" }, blockers.map(b => h("li", {}, b))), h("button", { onclick: () => go("sec-check") }, "Go to the checks")) : null,
+    !docs.length || blockers.length ? null : [
       h("div", { class: "row" }, [["md", "Markdown"], ["txt", "Plain text"], ["html", "Web page"]].map(([f, t]) => h("button", { onclick: () => doExport(f) }, `Export as ${t.toLowerCase()}`))),
       ex ? h("div", { class: "panel" }, h("div", { class: "small" }, "Saved as ", h("code", {}, ex.path)),
         h("div", { class: "row" }, h("button", { onclick: openFolder }, "Open the exports folder"), downloadLink(ex)),
-        h("details", {}, h("summary", {}, "Show what was exported"), h("pre", { class: "out" }, ex.content))) : null,
-      W.exports.length ? h("details", { class: "small" }, h("summary", {}, `Earlier exports (${W.exports.length})`),
-        W.exports.map(x => h("div", {}, `${short(x.at)} · ${FORMAT[x.format]} · ${x.by} · ${x.file}`))) : null]);
+        h("details", {}, h("summary", {}, "Show what was exported"), h("pre", { class: "out" }, ex.content))) : null],
+    W.exports.length ? h("details", { class: "small" }, h("summary", {}, `Earlier exports (${W.exports.length})`),
+      W.exports.map(x => h("div", {}, `${short(x.at)} · ${FORMAT[x.format]} · ${x.by} · ${x.file}`))) : null);
 }
 
 function downloadLink(ex) {

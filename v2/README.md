@@ -158,12 +158,15 @@ Opening an event shows its workspace, with five steps above:
    point marked independent for that reason. You can change any label. Every work behind a source has its
    link, so each article, post and video can be opened from the workspace. You can add a reporter's name or a date.
 3. **Choose what to write, and write it.** First choose a full story draft, a fact sheet, or both.
-   * **Fact sheet:** a model writes it, from your chosen sources only, following your thoughts. The model is the
-     one set in Settings for "Stage 3: write the fact sheet". Any item that cites a number that is not one of your
-     sources is dropped. You can correct it afterwards.
+   * **Fact sheet:** a model writes it, from your chosen sources only, following your thoughts. Whoever writes picks
+     the model in this step, from the models already set up: every model Settings names for a text task, and the
+     built-in models downloaded on this computer. Left alone, it is the model Settings gives for "Stage 3: write the
+     fact sheet". An admin adds other models in Settings; the gateway refuses any model that is not set up. Any item
+     that cites a number that is not one of your sources is dropped. You can correct it afterwards.
    * **Full story draft:** you write it, typed or spoken with Handy, with your sources beside it. "Cite" puts a
      source's number where your cursor is.
    * **Both:** you choose who writes the story: you, or a model that drafts it from the fact sheet and your sources.
+     When a model drafts it, you pick that model in the same way.
    Each save keeps a version, with who made it and how (typed, spoken, by a model). Any version can be restored.
 4. **Check.** A writing check and a citation check run on every save. The writing check finds doubled words, stray
    spaces, missing capital letters and very long sentences; a model can be asked to look for spelling, grammar and
@@ -172,9 +175,10 @@ Opening an event shows its workspace, with five steps above:
    sources (these must be fixed), and warns about sentences with no source, figures or quotes that are not in the
    cited sources, long quotes, social media posts stated as fact, conflicting sources stated as one, and
    single-source points not named in the sentence. Then you read the whole text yourself and mark it as checked.
-5. **Export** as Markdown, plain text or a web page, into `stage3/outbox/exports`. "Download a copy" saves one
-   where you choose. Each export says it is a draft, who checked each part (or that it is not checked), and whether
-   a model helped.
+5. **Export** as Markdown, plain text or a web page, into `stage3/outbox/exports`. The export opens only once every
+   text you chose to make is written and checked by you; a change after the check closes it again until you check
+   once more. "Download a copy" saves one where you choose. Each export says it is a draft, who checked each part
+   and when, and whether a model helped.
 
 **Citations** follow the author and date style used in research papers (APA). Your [n] marks become (Author, Year),
 for example "(BBC News, 2026)". When you name the outlet or author in the sentence, the citation joins the sentence:
@@ -309,7 +313,7 @@ instead.
 python -m pytest v2/tests
 ```
 
-Fifty-three tests run. One test covers the whole path: real helper programs, the real Clavis service, three stand-in news
+Fifty-five tests run. One test covers the whole path: real helper programs, the real Clavis service, three stand-in news
 sites and a stand-in model. It signs in, goes from collection to the Stage 2 brief, then through Stage 3 (thoughts,
 sources, fact sheet, story, checks, export), and checks the keys, the hand-over files, that no article text is
 stored and that each record names the person. `v2/tests/test_stage3.py` checks the citations, the reference list,

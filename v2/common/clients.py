@@ -93,9 +93,11 @@ class Models:
         self.sb, self.url, self.token = sandbox, url.rstrip("/"), token
 
     def chat(self, task: str, system: str, user: str, *, json_mode: bool = True, max_tokens: int = 1500,
-             temperature: float = 0.1, images: list[str] | None = None) -> dict:
+             temperature: float = 0.1, images: list[str] | None = None, model: str | None = None) -> dict:
         body = {"task": task, "system": system, "user": user, "json": json_mode, "max_tokens": max_tokens,
                 "temperature": temperature, "images": images or []}
+        if model:   # a person's pick (the gateway accepts only a model already set up)
+            body["model"] = model
         status, _h, raw = self.sb.fetch(self.url + "/api/models/chat", data=json.dumps(body).encode(), method="POST",
                                         headers={"X-Token": self.token, "Content-Type": "application/json"}, timeout=900)
         out = json.loads(raw or b"{}")
@@ -105,11 +107,15 @@ class Models:
 
     def which(self) -> dict:
         """Which model does each task ("builtin/qwen3-4b-2507", or "none" for by hand), so a page can say so. No keys."""
+        return self.info().get("tasks") or {}
+
+    def info(self) -> dict:
+        """The tasks' models, and the models already set up that a person may pick for some tasks. No keys."""
         status, _h, raw = self.sb.fetch(self.url + "/api/models/which", headers={"X-Token": self.token}, timeout=10)
         out = json.loads(raw or b"{}")
         if status >= 400:
             raise ServiceError(out.get("error") or f"the model gateway answered HTTP {status}")
-        return out.get("tasks") or {}
+        return out
 
     def embed(self, texts: list[str]) -> list[list[float]]:
         status, _h, raw = self.sb.fetch(self.url + "/api/models/embed", data=json.dumps({"texts": texts}).encode(),

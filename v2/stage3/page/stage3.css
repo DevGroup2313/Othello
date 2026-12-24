@@ -47,3 +47,5 @@ pre.out { white-space: pre-wrap; word-break: break-word; max-height: 380px; over
 
 .locked { padding: .8rem 1rem; border: 1px dashed var(--line); border-radius: 8px; background: var(--bg); }
 .owners { margin-top: .3rem; }
+.picker { margin: .3rem 0 .6rem; align-items: center; }
+.picker select { max-width: 100%; }

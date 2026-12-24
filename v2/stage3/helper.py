@@ -40,13 +40,15 @@ def build(argv=None):
     def state(body, q):
         i1, i2 = s3.inbox1(), s3.inbox2()
         try:
-            which = models.which()
+            info = models.info()
+            which = info.get("tasks") or {}
         except Exception as e:
-            which = {"error": str(e)}
+            info, which = {}, {"error": str(e)}
         return {"jobs": jobs.state(), "user": app.session.user,
                 "inbox": {"stage1": {"missing": i1.get("missing", False), "made_at": i1.get("made_at"), "events": len(i1["events"])},
                           "stage2": {"missing": i2.get("missing", False), "made_at": i2.get("made_at"), "events": len(i2["events"])}},
                 "models": {k: which.get(k) for k in ("fact_sheet", "story_draft", "writing_check")} if "error" not in which else which,
+                "model_choices": info.get("choices") or [],
                 "exports_folder": str(sb.path("outbox", "exports"))}
 
     @app.route("GET", "/api/events")
@@ -76,6 +78,10 @@ def build(argv=None):
     @app.route("POST", "/api/refs/edit")
     def edit_ref(body, q):
         return s3.edit_ref(eid_of(body), str(body.get("ref") or ""), body.get("author"), body.get("date"))
+
+    @app.route("POST", "/api/model")
+    def pick_model(body, q):
+        return {"picks": s3.pick_model(eid_of(body), str(body.get("task") or ""), body.get("model"))}
 
     @app.route("POST", "/api/plan")
     def plan(body, q):
