@@ -303,7 +303,9 @@ def test_the_whole_path_through_sandboxed_helpers_and_clavis(tmp_path, monkeypat
         q, asked_sites, start, end, _language, _n, exclude = news_asked[0]   # as Clavis's /v1/news passes them
         assert start <= end and set(exclude) == {"127.0.0.1", "127.0.0.2", "127.0.0.3"} and not asked_sites
         assert last["result"]["search_notes"] == ["gdelt: HTTP 429 (busy)"] and last["result"]["window"]["from"] == start
-        ev = call(s1, "/api/events", token=t1)[1]["events"][0]
+        got = call(s1, "/api/events", token=t1)[1]
+        ev = got["events"][0]
+        assert got["names"] == {"127.0.0.1": "Gazette", "127.0.0.2": "Courier", "127.0.0.3": "Herald"}   # for the page
         assert all(a["read_status"] == "done" for a in ev["articles"])
         assert {c["number"] for c in ev["claims"] if c["number"]} == {"300", "3,000"}
         assert all(c["grounded"] == 1 for c in ev["claims"])
@@ -315,6 +317,8 @@ def test_the_whole_path_through_sandboxed_helpers_and_clavis(tmp_path, monkeypat
         profiles = {p["domain"]: p for p in call(s1, "/api/outlets", token=t1)[1]["outlets"]}
         assert profiles["127.0.0.3"]["outlier_points"] == 1 and profiles["127.0.0.1"]["outlier_points"] == 0
         assert profiles["127.0.0.3"]["flags"][0]["outlet_says"] == "3,000 homes"
+        others = profiles["127.0.0.3"]["flags"][0]["others"]   # the other outlets' versions, so the page can name them
+        assert sorted(o["outlet"] for o in others) == ["127.0.0.1", "127.0.0.2"] and all(o["says"] for o in others)
         assert profiles["127.0.0.1"]["first_to_report"] == 1
 
         # no article text is stored or handed on
@@ -335,6 +339,7 @@ def test_the_whole_path_through_sandboxed_helpers_and_clavis(tmp_path, monkeypat
         assert code == 200 and st2["events"][0]["title"] == ev["title"]
         assert st2["events"][0]["outlet_count"] == 3 and st2["events"][0]["last_seen"]   # Stage 1's measure reaches Stage 2
         assert [o["name"] for o in st2["events"][0]["outlets"]] == ["Gazette", "Courier", "Herald"]
+        assert st2["names"]["127.0.0.3"] == "Herald"   # Stage 2 names outlets as Stage 1 does
         assert call(s2, "/api/browse", {"event_id": ev["id"], "site": "x", "words": "harbour storm"}, token=t2)[1]["opened"] is True
         url, cap = opened[-1]
         assert url == "https://x.com/search?q=harbour%20storm&f=live"        # X's own search, for the person to use
@@ -511,6 +516,36 @@ def test_a_claim_whose_figure_was_not_in_the_article_never_flags_an_outlet(tmp_p
                (eid, aid, text, ok))
     r = s1.compare(eid)
     assert "9,999" not in seen["user"] and r["held_back"] == 1 and "left out" in r["note"]
+
+
+def test_an_outlet_the_model_misspells_is_matched_so_its_flag_is_kept(tmp_path):
+    from v2.stage1.pipeline import Stage1
+    from v2.stage1.prompts import outlet_matcher
+    from v2.stage1.store import Store
+    m = outlet_matcher({"cphpost.dk": None, "bbc.co.uk": "BBC News", "theguardian.com": "The Guardian", "cnn.com": None})
+    assert [m("cpphpost.dk"), m("www.bbc.co.uk"), m("bbc news"), m("THEGUARDIAN.COM"), m("reuters.com"), m("cbn.com")] == \
+        ["cphpost.dk", "bbc.co.uk", "bbc.co.uk", "theguardian.com", "reuters.com", "cbn.com"]   # others kept as written
+
+    class Model:   # writes one outlet with a spelling slip, as a small model did on real news
+        def chat(self, task, system, user, **k):
+            return {"model": "m", "text": json.dumps({"agreed": [{"claim": "storm", "outlets": ["a.example", "cc.example"]}],
+                "only_one": [], "conflicts": [{"topic": "homes", "versions": [
+                    {"outlet": "a.example", "says": "340"}, {"outlet": "b.example", "says": "340"},
+                    {"outlet": "ccc.example", "says": "3,400"}], "outliers": ["ccc.example"]}]})}
+
+    sb = Sandbox(tmp_path / "stage1", [], stage="stage1")
+    db = Store(sb.path("data", "s.sqlite3"))
+    s1 = Stage1(sb, db, Record(sb.path("data", "r.jsonl")), None, Model())
+    eid = db.run("INSERT INTO events (title, created_at) VALUES ('Storm', 'now')")
+    for dom, text in (("a.example", "340 homes"), ("b.example", "340 homes"), ("cc.example", "3,400 homes")):
+        aid, _ = db.add_article(url=f"https://{dom}/1", headline="Storm", domain=dom, outlet_name=None,
+                                published_at=None, time_is="feed", language=None, source_id=None)
+        db.run("INSERT INTO claims (event_id, article_id, text, grounded, method, created_at) VALUES (?, ?, ?, 1, 'm', 'now')",
+               (eid, aid, text))
+    r = s1.compare(eid)
+    assert r["conflicts"][0]["outliers"] == ["cc.example"] and r["agreed"][0]["outlets"] == ["a.example", "cc.example"]
+    flagged = db.all("SELECT o.domain FROM flags f JOIN outlets o ON o.id = f.outlet_id WHERE f.event_id = ?", (eid,))
+    assert [f["domain"] for f in flagged] == ["cc.example"]   # before, the slip meant no flag was recorded to review
 
 
 def test_a_figure_written_as_a_word_in_the_article_still_counts():

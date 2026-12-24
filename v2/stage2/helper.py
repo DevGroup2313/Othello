@@ -42,8 +42,9 @@ def build(argv=None):
         out = [{**e, **s2.measured(e), "search_words": s2.search_words(e["title"]), "captures": s2.captures(e["id"]),
                 "brief": briefs.get(e["id"])} for e in inbox["events"]]
         out.sort(key=lambda e: (e["last_seen"] or "", e["id"]), reverse=True)   # newest first, as in Stage 1
+        names = {o["domain"]: o["name"] for o in inbox.get("outlets") or [] if o.get("domain") and o.get("name")}
         return {"events": out, "unfiled": [c for c in s2.captures() if c["event_id"] is None],
-                "order": "newest first, by each story's latest report"}
+                "order": "newest first, by each story's latest report", "names": names}
 
     @app.route("POST", "/api/browse")
     def browse(body, q):

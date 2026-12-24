@@ -1,6 +1,7 @@
 "use strict";
 const view = document.getElementById("view"), jobEl = document.getElementById("job"), stepsEl = document.getElementById("steps");
 let tab = null, S = null, timer = null, seenJob, focusEvent = null;
+let NAMES = {};   // outlet web address -> the name you typed for its feed
 const T = tabs(document.getElementById("tabs"), [["sources", "Sources"], ["events", "Events"], ["outlets", "Outlet profiles"],
   ["headlines", "Headlines"], ["record", "Record"]], id => { tab = id; draw(); });
 
@@ -127,7 +128,8 @@ async function sources() {
 
 // ---------------------------------------------------------------- events
 async function events() {
-  const { events } = await api("/api/events");
+  const { events, names } = await api("/api/events");
+  NAMES = names || {};
   if (!events.length) return fill(view, h("p", { class: "soft" }, "No events yet. Use steps 1 and 2 above: collect headlines, then find events."));
   fill(view, h("p", { class: "small soft" }, `${plural(events.length, "event")}, newest first (by each story's latest report). `
     + "The number on each card is how many different outlets published the story."), events.map(eventCard));
@@ -142,6 +144,7 @@ function eventCard(e) {
   const comp = e.comparison, j = S && S.jobs.current;
   const mine = j && j.event_id === e.id, busy = !!j;
   const wait = busy ? `Wait for “${j.name}” to finish` : null;
+  const nm = namer(NAMES, e.outlets, e.articles.map(a => ({ domain: a.outlet, name: a.outlet_name })));
   const byOutlet = {};
   for (const c of e.claims) (byOutlet[c.outlet] = byOutlet[c.outlet] || []).push(c);
   const when2 = e.first_seen && e.last_seen && e.first_seen !== e.last_seen
@@ -158,7 +161,7 @@ function eventCard(e) {
         h("button", { class: e.researched_at ? null : "primary", disabled: busy || null, title: wait, onclick: () => run("/api/research", { event_id: e.id }) },
           e.researched_at ? "Research again" : "Research through Clavis"),
         e.claims.length && e.researched_at ? h("button", { disabled: busy || null, title: wait, onclick: () => run("/api/compare", { event_id: e.id }) }, "Compare again") : null)),
-    comp ? comparison(comp, e) : null,
+    comp ? comparison(comp, e, nm) : null,
     h("details", {}, h("summary", {}, "Articles and how each was read"),
       h("table", {}, e.articles.map(a => h("tr", {},
         h("td", {}, h("span", { class: "chip", title: a.outlet }, a.outlet_name || a.outlet), a.role === "research" ? h("span", { class: "chip" }, "found by search") : null),
@@ -168,16 +171,16 @@ function eventCard(e) {
         h("td", { class: "small" }, readChip(a.read_status), a.read_note ? h("div", { class: "soft" }, a.read_note) : null),
         h("td", {}, h("button", { class: "small", title: "This article is about something else",
           onclick: async () => { await api("/api/events/remove-article", { event_id: e.id, article_id: a.id }); draw(); } }, "Remove from this event")))))),
-    foundList(e),
+    foundList(e, nm),
     h("details", {}, h("summary", {}, `Claims by outlet (${e.claims.length})`),
-      Object.entries(byOutlet).map(([o, cs]) => h("div", {}, h("h3", {}, o),
+      Object.entries(byOutlet).map(([o, cs]) => h("div", {}, h("h3", { title: o }, nm(o)),
         h("ul", {}, cs.map(c => h("li", {}, c.text, c.number ? h("span", { class: "chip" }, c.number) : null,
           c.who ? h("span", { class: "small soft" }, " · credited to " + c.who) : null,
           c.grounded === 0 ? h("span", { class: "chip warn", title: "A figure or quote in this claim was not found in the article" }, "check") : null,
           c.method === "person" ? h("span", { class: "chip" }, "added by you") : null,
           c.quote ? h("blockquote", {}, "“" + c.quote + "”") : null,
           h("button", { class: "small", onclick: async () => { await api("/api/claims/remove", { id: c.id }); draw(); } }, "Remove")))))),
-      addClaim(e)));
+      addClaim(e, nm)));
 }
 
 function readChip(s) {
@@ -186,7 +189,7 @@ function readChip(s) {
     s === "done" ? "read" : s === "refused" ? "not read (site asks robots not to)" : "could not read");
 }
 
-function comparison(c, e) {
+function comparison(c, e, nm) {
   const flagsByTopic = {};
   for (const f of e.flags) (flagsByTopic[f.topic] = flagsByTopic[f.topic] || []).push(f);
   return h("div", {},
@@ -194,19 +197,19 @@ function comparison(c, e) {
     (c.conflicts || []).length ? h("h3", {}, "Conflicting accounts") : null,
     (c.conflicts || []).map(x => h("div", { class: "conflict" }, h("strong", {}, x.topic),
       h("div", { class: "versions" }, (x.versions || []).map(v => h("div", { class: "version" + ((x.outliers || []).includes(v.outlet) ? " outlier" : "") },
-        h("div", { class: "small soft" }, v.outlet + ((x.outliers || []).includes(v.outlet) ? " · differs from most outlets" : "")), v.says))),
-      (flagsByTopic[x.topic] || []).map(f => h("div", { class: "row small" }, `Flag on ${f.outlet}: ${f.status}`,
+        h("div", { class: "small soft", title: v.outlet }, nm(v.outlet) + ((x.outliers || []).includes(v.outlet) ? " · differs from most outlets" : "")), v.says))),
+      (flagsByTopic[x.topic] || []).map(f => h("div", { class: "row small" }, `Flag on ${nm(f.outlet)}: ${f.status}`,
         f.status === "open" ? h("button", { onclick: async () => { await api("/api/flags/decide", { id: f.id }); draw(); } }, "Keep the flag") : null,
         f.status === "open" ? h("button", { onclick: async () => { await api("/api/flags/decide", { id: f.id, dismiss: true }); draw(); } }, "Not a real difference") : null)))),
     (c.agreed || []).length ? h("h3", {}, "Reported the same way by several outlets") : null,
-    (c.agreed || []).map(x => h("div", { class: "agree" }, x.claim, " ", (x.outlets || []).map(o => h("span", { class: "chip" }, o)))),
+    (c.agreed || []).map(x => h("div", { class: "agree" }, x.claim, " ", (x.outlets || []).map(o => outletChip(nm, o)))),
     (c.only_one || []).length ? h("details", {}, h("summary", {}, `Reported by one outlet only (${c.only_one.length})`),
-      h("ul", {}, c.only_one.map(x => h("li", {}, h("span", { class: "chip" }, x.outlet), " ", x.claim)))) : null,
+      h("ul", {}, c.only_one.map(x => h("li", {}, outletChip(nm, x.outlet), " ", x.claim)))) : null,
     h("div", { class: "small soft" }, "Compared by " + (e.compared_by || "?") + ". Nothing is hidden: every outlet's version is shown, and differences are flagged, not removed."));
 }
 
-function addClaim(e) {
-  const art = h("select", {}, e.articles.map(a => h("option", { value: a.id }, a.outlet + ": " + a.headline.slice(0, 60))));
+function addClaim(e, nm) {
+  const art = h("select", {}, e.articles.map(a => h("option", { value: a.id }, nm(a.outlet) + ": " + a.headline.slice(0, 60))));
   const text = h("input", { class: "grow", placeholder: "The claim, in your words" }), num = h("input", { placeholder: "Figure (optional)" });
   return h("div", { class: "row" }, art, text, num, h("button", { onclick: async () => {
     if (!text.value.trim()) return;
@@ -216,6 +219,7 @@ function addClaim(e) {
 // ---------------------------------------------------------------- outlet profiles
 async function outlets() {
   const { outlets } = await api("/api/outlets");
+  const nm = namer(outlets);
   if (!outlets.length) return fill(view, h("p", { class: "soft" }, "No outlets yet. They appear when headlines are collected."));
   fill(view, h("div", { class: "lead soft small" }, "A profile builds up as events are researched. A difference from other outlets is not proof of error.",
       h("details", { class: "help" }, h("summary", {}, "What the figures mean"),
@@ -236,7 +240,8 @@ async function outlets() {
         h("td", { class: "small" }, (o.wire_credits || []).join(", "))),
       o.flags.length ? h("tr", {}, h("td", { colspan: 8 }, h("details", {}, h("summary", { class: "small" }, `Differences recorded for ${outletName(o)}`),
         o.flags.map(f => h("div", { class: "conflict small" }, h("strong", {}, f.event + " · " + f.topic), h("div", {}, outletName(o) + " said: " + f.outlet_says),
-          h("div", { class: "soft" }, "Others: " + f.others_say), h("div", {}, "Status: " + f.status)))))) : null])));
+          h("div", { class: "soft" }, "Others: " + (f.others ? f.others.map(x => `${nm(x.outlet)}: ${x.says}`).join("; ") : f.others_say)),
+          h("div", {}, "Status: " + f.status)))))) : null])));
 }
 
 // owner and notes open only when asked for, so each outlet keeps one row
@@ -279,7 +284,7 @@ function gdeltLine(g) {
 }
 
 // every report Clavis's news search found for an event: the first few are read automatically, the person may read more
-function foundList(e) {
+function foundList(e, nm) {
   const f = e.found || [];
   if (!f.length) return null;
   const outlets = new Set(f.map(r => r.site)).size;
@@ -288,7 +293,7 @@ function foundList(e) {
   return h("details", {}, h("summary", {}, `Other reports found (${f.length} from ${outlets} outlets, ${langs} language${langs === 1 ? "" : "s"})`),
     h("p", { class: "small soft" }, "Found by Clavis's news search inside the event's dates. The first few from new outlets are read automatically; press “Read and add” to read another. A headline in another language was matched on the names GDELT found in the article, so check that it is about this event."),
     h("table", {}, f.map(r => h("tr", {},
-      h("td", {}, h("span", { class: "chip" }, r.site), r.language && r.language !== "English" ? h("span", { class: "chip" }, r.language) : null),
+      h("td", {}, outletChip(nm, r.site), r.language && r.language !== "English" ? h("span", { class: "chip" }, r.language) : null),
       h("td", {}, link(r.url, r.title || r.url),
         r.copies ? h("div", { class: "small soft" }, `The same headline at ${r.copies} other outlet${r.copies === 1 ? "" : "s"} (often one agency's story)`) : null,
         r.matched_on ? h("div", { class: "small soft" }, "Matched on " + r.matched_on) : null),

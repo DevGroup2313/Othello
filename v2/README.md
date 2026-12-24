@@ -41,7 +41,10 @@ Each step says when it last ran and what it found, and the next step is highligh
 "How this works" opens the full explanation. Events are listed newest first, by each story's latest report, and each
 event shows how many different outlets published it, with their names. When Clavis's news search found reports from
 other outlets that are not read into the event, the card says how many. The name you give a feed is the name shown for
-its outlet.
+its outlet everywhere in both stages: on the cards, in the comparison, in the outlet profiles and in Stage 2. An outlet
+with no feed of yours, such as one found by search, is shown by its web address, which also appears when you point at a
+name. When a model misspells an outlet's address in a comparison (one wrote "cpphpost.dk" for "cphpost.dk"), Othello
+matches it to the address it was given, so the outlet's flag is still recorded for you to review.
 
 1. **Collect headlines.** Collect headlines from news feeds and from GDELT searches. Bad feeds are explained, not hidden (see
    "The feed error" below).

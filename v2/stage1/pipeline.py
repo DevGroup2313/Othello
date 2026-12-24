@@ -349,7 +349,9 @@ class Stage1:
                 parsed = parse_json_reply(reply["text"])
                 if not (isinstance(parsed, dict) and all(isinstance(parsed.get(k), list) for k in ("agreed", "conflicts", "only_one"))):
                     raise ValueError("the model's answer was cut off or incomplete")   # never shown as "nothing agreed"
-                result = prompts.check_comparison(parsed)
+                names = {r["domain"]: r["name"] for r in self.db.all(
+                    "SELECT domain, name FROM outlets WHERE domain IN (%s)" % ",".join("?" * len(per)), tuple(per))}
+                result = prompts.check_comparison(parsed, names)
                 method = reply["model"]
             except (ServiceError, ValueError) as e:   # no model: the claims stay side by side for a person to compare
                 result = {"agreed": [], "conflicts": [], "only_one": [],
@@ -388,8 +390,13 @@ class Stage1:
             if dated:
                 firsts[min(dated)[1]] += 1
         agreed = defaultdict(int)
-        for comp in self.db.all("SELECT result FROM comparisons"):
-            for a in json.loads(comp["result"]).get("agreed") or []:
+        conflicts = {}   # (event, topic) -> every outlet's version, so a flag can show the others by name
+        for comp in self.db.all("SELECT event_id, result FROM comparisons"):
+            result = json.loads(comp["result"])
+            for c in result.get("conflicts") or []:
+                conflicts[(comp["event_id"], str(c.get("topic") or "")[:300])] = [
+                    {"outlet": str(v.get("outlet") or ""), "says": v.get("says")} for v in c.get("versions") or [] if isinstance(v, dict)]
+            for a in result.get("agreed") or []:
                 for o in a.get("outlets") or []:
                     agreed[str(o).lower().removeprefix("www.")] += 1
         out = []
@@ -406,6 +413,10 @@ class Stage1:
                 "AND r.wire_credit IS NOT NULL", (o["id"],))]
             flags = self.db.all("SELECT f.*, e.title AS event FROM flags f JOIN events e ON e.id = f.event_id WHERE f.outlet_id = ? "
                                 "ORDER BY f.id DESC", (o["id"],))
+            for f in flags:
+                versions = conflicts.get((f["event_id"], f["topic"]))
+                if versions:   # the stored text names outlets by web address; this list lets the page use their names
+                    f["others"] = [v for v in versions if v["outlet"].lower().removeprefix("www.") != o["domain"]]
             ground = self.db.one("SELECT COUNT(*) AS n, SUM(grounded) AS g FROM claims c JOIN articles a ON a.id = c.article_id "
                                  "WHERE a.outlet_id = ?", (o["id"],))
             # A model's flag is shown at once but counts in the profile only after a person keeps it: in the live

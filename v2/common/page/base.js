@@ -74,3 +74,17 @@ const plural = (n, one, many) => `${n} ${n === 1 ? one : (many || one + "s")}`;
 
 // an outlet's short name: the name you typed for its feed, otherwise its web address
 const outletName = o => o.name || o.domain;
+
+// Turns an outlet's web address into the name to show: the name you typed for its feed, otherwise the address.
+// Each list is either [{domain, name}] or {domain: name}. A model may write "www.bbc.co.uk": that still matches.
+function namer(...lists) {
+  const key = d => String(d || "").trim().toLowerCase().replace(/^www\./, "");
+  const m = new Map();
+  for (const l of lists) {
+    const pairs = Array.isArray(l) ? l.map(o => [o && o.domain, o && (o.name || o.outlet_name)]) : Object.entries(l || {});
+    for (const [d, n] of pairs) if (d && n) m.set(key(d), n);
+  }
+  return d => m.get(key(d)) || d;
+}
+// an outlet chip: its name, with the web address shown on hover
+const outletChip = (nm, d) => h("span", { class: "chip", title: d }, nm(d));

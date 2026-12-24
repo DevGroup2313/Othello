@@ -138,7 +138,8 @@ def build(argv=None):
                         "comparison": _json.loads(comp["result"]) if comp else None, "compared_by": comp["method"] if comp else None})
         # newest first, by each story's latest report (an event with no dated article goes last)
         out.sort(key=lambda e: (e["last_seen"] or "", e["id"]), reverse=True)
-        return {"events": out, "order": "newest first, by each story's latest report"}
+        names = {r["domain"]: r["name"] for r in db.all("SELECT domain, name FROM outlets WHERE name IS NOT NULL")}
+        return {"events": out, "order": "newest first, by each story's latest report", "names": names}
 
     @app.route("POST", "/api/events/remove-article")
     def remove_from_event(body, q):

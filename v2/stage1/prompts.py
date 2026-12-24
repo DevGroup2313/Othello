@@ -68,11 +68,43 @@ def grounded(claim: dict, text: str) -> bool:
     return True
 
 
-def check_comparison(result: dict) -> dict:
+def outlet_matcher(outlets: dict | None):
+    """Maps the outlet a model wrote to the web address it was given: the address itself, "www." added, the outlet's
+    name instead of its address, or a small slip of spelling ("cpphpost.dk" for "cphpost.dk"). Anything else is kept
+    as the model wrote it, so nothing is hidden."""
+    import difflib
+    outlets = outlets or {}
+    norm = lambda s: str(s or "").strip().lower().removeprefix("www.")
+    by_key = {norm(d): d for d in outlets}
+    by_key.update({norm(n): d for d, n in outlets.items() if n and norm(n) not in by_key})
+
+    def match(o):
+        if not outlets or not isinstance(o, str):
+            return o
+        k = norm(o)
+        if k in by_key:
+            return by_key[k]
+        close = difflib.get_close_matches(k, [norm(d) for d in outlets], n=1, cutoff=0.9)   # "cnn.com" vs "cbn.com" is 0.857: different outlets
+        return by_key[close[0]] if close else o
+    return match
+
+
+def check_comparison(result: dict, outlets: dict | None = None) -> dict:
     """Rules that do not depend on the model. An outlet is flagged only on a point where it gave its own version, so
-    leaving something out is never counted as disagreeing. A "conflict" with fewer than two versions is not one."""
+    leaving something out is never counted as disagreeing. A "conflict" with fewer than two versions is not one.
+    With `outlets` ({web address: name}), every outlet the model wrote is first matched to the address it was given."""
     if not isinstance(result, dict):
         return result
+    match = outlet_matcher(outlets)
+    result = {**result,
+              "agreed": [{**a, "outlets": [match(o) for o in a.get("outlets") or []]} if isinstance(a, dict) else a
+                         for a in result.get("agreed") or []],
+              "conflicts": [{**c, "outliers": [match(o) for o in c.get("outliers") or []],
+                             "versions": [{**v, "outlet": match(v.get("outlet"))} if isinstance(v, dict) else v
+                                          for v in c.get("versions") or []]} if isinstance(c, dict) else c
+                            for c in result.get("conflicts") or []],
+              "only_one": [{**x, "outlet": match(x.get("outlet"))} if isinstance(x, dict) else x
+                           for x in result.get("only_one") or []]}
     kept, singles = [], list(result.get("only_one") or [])
     for c in result.get("conflicts") or []:
         if not isinstance(c, dict):

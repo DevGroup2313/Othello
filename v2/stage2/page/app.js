@@ -8,6 +8,8 @@ try { chosen = Number(localStorage.getItem("event:" + location.port)) || null; }
 const T = tabs(document.getElementById("tabs"), [["events", "Events"], ["record", "Record"]], id => { tab = id; draw(); });
 const SITE = { x: "X", tiktok: "TikTok" };
 const current = () => D && chosen ? D.events.find(e => e.id === chosen) || null : null;
+// an event's outlets by the names typed in Stage 1 (posts not linked to an event use every name Stage 1 sent)
+const namesFor = e => namer(D && D.names, e ? e.outlets : []);
 
 function choose(id) {
   chosen = id;
@@ -168,12 +170,12 @@ function workspace(e) {
     n ? e.captures.map(c => captureRow(c, D.events))
       : h("p", { class: "small soft" }, "None yet. Use step 2 above: Clavis opens the site's own search. Sign in with your own account if you wish, select the words you want to keep, and press Save in Clavis's panel. You choose every post."),
     addByHand(e),
-    e.brief ? brief(e.brief) : null);
+    e.brief ? brief(e.brief, namesFor(e)) : null);
 }
 
 // what Stage 1 found in the news, so posts can be compared with it
 function newsLine(e) {
-  const claims = e.claims || [], comp = e.comparison;
+  const claims = e.claims || [], comp = e.comparison, nm = namesFor(e);
   if (!claims.length) return h("div", { class: "small" }, "Not researched in Stage 1 yet, so the posts cannot be compared with news claims. Research it in Stage 1, then send the events again.");
   const outlets = new Set(claims.map(c => c.outlet)).size;
   const conflicts = comp ? (comp.conflicts || []) : [], agreed = comp ? (comp.agreed || []) : [];
@@ -181,12 +183,12 @@ function newsLine(e) {
       + (comp ? `; ${agreed.length} reported the same way, ${plural(conflicts.length, "conflicting account")}` : "")),
     agreed.length ? h("div", {}, h("h3", {}, "Reported the same way"), agreed.map(x => h("div", { class: "agree" }, x.claim))) : null,
     conflicts.length ? h("div", {}, h("h3", {}, "Conflicting accounts"), conflicts.map(x => h("div", { class: "conflict" }, h("strong", {}, x.topic),
-      (x.versions || []).map(v => h("div", {}, `${v.outlet}: ${v.says}`))))) : null,
-    !comp ? h("ul", {}, claims.slice(0, 20).map(c => h("li", {}, h("span", { class: "chip" }, c.outlet), c.text))) : null);
+      (x.versions || []).map(v => h("div", {}, `${nm(v.outlet)}: ${v.says}`))))) : null,
+    !comp ? h("ul", {}, claims.slice(0, 20).map(c => h("li", {}, outletChip(nm, c.outlet), c.text))) : null);
 }
 
 function captureRow(c, all) {
-  const r = c.reading;
+  const r = c.reading, nm = namesFor(all.find(e => e.id === c.event_id));
   const mover = c.event_id === null ? h("select", { onchange: async ev => { await api("/api/captures/move", { id: c.id, event_id: Number(ev.target.value) }); draw(); } },
     h("option", {}, "Link to an event…"), all.map(e => h("option", { value: e.id }, e.title.slice(0, 70)))) : null;
   return h("div", { class: "version" },
@@ -198,7 +200,7 @@ function captureRow(c, all) {
     c.picture ? h("div", { class: "small soft" }, "A screenshot is attached.") : null,
     r ? h("div", { class: "small" }, h("span", { class: "chip" }, r.stance), h("span", { class: "chip" }, r.sentiment), h("span", { class: "chip" }, r.perspective),
       r.firsthand ? h("span", { class: "chip ok" }, "says they saw it") : null,
-      (r.links_to_news || []).map(l => h("div", {}, `${l.relation} the news claim: “${l.news}” (${l.outlet})`)),
+      (r.links_to_news || []).map(l => h("div", {}, `${l.relation} the news claim: “${l.news}” (${nm(l.outlet)})`)),
       r.new_information ? h("div", {}, "New: " + r.new_information) : null) : h("div", { class: "small soft" }, "Not read yet."));
 }
 
@@ -223,7 +225,7 @@ function postRefs(nums, posts) {
 }
 
 // ---------------------------------------------------------------- the brief: the summary open, every other section folded
-function brief(b) {
+function brief(b, nm) {
   const P = b.posts, s = b.summary;
   const fold = (title, items, ...kids) => (items || []).length ? h("details", {}, h("summary", {}, `${title} (${items.length})`), ...kids) : null;
   const volume = Object.entries(s.volume).filter(([k]) => k !== "saved_posts").map(([k, v]) => `${SITE[k] || k}: ${v}`);
@@ -235,8 +237,8 @@ function brief(b) {
     fold("Themes", b.themes, h("table", {}, h("tr", {}, h("th", {}, "Theme"), h("th", {}, "What people say"), h("th", {}, "Evidence")),
       (b.themes || []).map(t => h("tr", {}, h("td", {}, t.theme), h("td", {}, t.what_people_say), h("td", {}, postRefs(t.posts, P)))))),
     fold("Different perspectives", b.perspectives, (b.perspectives || []).map(p => h("div", { class: "version" }, h("strong", {}, p.viewpoint), h("div", {}, p.summary), postRefs(p.posts, P)))),
-    fold("Where people back the news reports", b.agrees_with_news, (b.agrees_with_news || []).map(x => h("div", { class: "agree small" }, `“${x.news}” (${x.outlet}) `, postRefs(x.posts, P)))),
-    fold("Where people dispute the news reports", b.disputes_news, (b.disputes_news || []).map(x => h("div", { class: "conflict small" }, `News (${x.outlet}): “${x.news}”. People say: ${x.what_people_say || ""} `, postRefs(x.posts, P)))),
+    fold("Where people back the news reports", b.agrees_with_news, (b.agrees_with_news || []).map(x => h("div", { class: "agree small" }, `“${x.news}” (${nm(x.outlet)}) `, postRefs(x.posts, P)))),
+    fold("Where people dispute the news reports", b.disputes_news, (b.disputes_news || []).map(x => h("div", { class: "conflict small" }, `News (${nm(x.outlet)}): “${x.news}”. People say: ${x.what_people_say || ""} `, postRefs(x.posts, P)))),
     fold("New leads to check", b.new_leads, (b.new_leads || []).map(x => h("div", { class: "small" }, x.lead, " ", postRefs(x.posts, P)))),
     fold("Notable posts", b.notable_posts, (b.notable_posts || []).map(x => { const p = P[x.post - 1]; return h("div", { class: "small" }, postRefs([x.post], P), " ", x.why || "",
       p && p.excerpt ? h("blockquote", {}, p.excerpt) : null); })),
