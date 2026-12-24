@@ -8,6 +8,8 @@
   read-only, into the next stage's inbox.
 * The host keeps the API keys and runs the models. A stage asks for a task ("extract", "social_read"...);
   the host's profile decides which model does it. Stages never see a key.
+* Everyone signs in when Othello opens (v2/accounts.py). The host tells each stage who is signed in, so every
+  stage's record shows who did what; stages refuse a person's actions while no one is signed in.
 """
 
 from __future__ import annotations
@@ -29,27 +31,34 @@ from typing import Callable
 ROOT = Path(__file__).resolve().parent
 sys.path.insert(0, str(ROOT.parent))
 
+from v2.accounts import Accounts  # noqa: E402
 from v2.common.record import Record  # noqa: E402
 from v2.common.schemas import SCHEMAS  # noqa: E402
 from v2.common.server import ApiError, App  # noqa: E402
 
 STAGES = [
-    {"id": "stage1", "name": "1 · News outlets", "module": "v2.stage1.helper"},
-    {"id": "stage2", "name": "2 · Social media", "module": "v2.stage2.helper"},
+    {"id": "stage1", "name": "1 · News outlets", "module": "v2.stage1.helper", "clavis": True},
+    {"id": "stage2", "name": "2 · Social media", "module": "v2.stage2.helper", "clavis": True},
+    {"id": "stage3", "name": "3 · Review and writing", "module": "v2.stage3.helper", "clavis": False},   # writes; never browses
 ]
-HANDOVERS = [("stage1", "stage2")]   # (from, to)
+# (from, to). Stage 3 gets both earlier hand-overs, read-only, so every reference (articles, posts, videos) is at hand.
+HANDOVERS = [("stage1", "stage2"), ("stage1", "stage3"), ("stage2", "stage3")]
 TASKS = {
     "extract": "Stage 1: read an article and list its claims",
     "compare": "Stage 1: compare what outlets say about one event",
     "queries": "Stage 1: choose searches for more sources",
     "social_read": "Stage 2: read a saved post",
     "social_brief": "Stage 2: write the social listening brief",
+    "fact_sheet": "Stage 3: write the fact sheet from your sources",
+    "story_draft": "Stage 3: draft the story from your sources (when you choose a model to write it)",
+    "writing_check": "Stage 3: check spelling, grammar and clarity",
 }
+TEXT_TASKS = ("extract", "compare", "queries", "fact_sheet", "story_draft", "writing_check")
 DEFAULT_PROFILE = {
     # Stage 1 tasks: the smallest open model that kept quality on real news in v2/eval/RESULTS.md. Stage 2 can be
     # given screenshots, so it uses the model that can see pictures.
-    "models": {task: {"provider": "builtin", "model": "qwen3-4b-2507" if task in ("extract", "compare", "queries")
-                      else "qwen3-vl-4b"} for task in TASKS},
+    "models": {task: {"provider": "builtin", "model": "qwen3-4b-2507" if task in TEXT_TASKS else "qwen3-vl-4b"}
+               for task in TASKS},
     "connections": {"ollama": "http://127.0.0.1:11434", "openai_compat": ""},
 }
 
@@ -206,13 +215,16 @@ class Gateway:
 
 class Host:
     def __init__(self, data_dir: Path, *, factory: Callable | None = None, clavis_service: str | None = None,
-                 extra_allow: dict | None = None, builtin_clavis: bool = True):
+                 extra_allow: dict | None = None, builtin_clavis: bool = True, require_sign_in: bool = True):
         self.data = Path(data_dir)
         self.host_dir = self.data / "host"
         self.host_dir.mkdir(parents=True, exist_ok=True)
         self.keys = Keys(self.host_dir)
+        self.accounts = Accounts(self.host_dir)
+        self.user: dict | None = None            # who is signed in; in memory only, so each opening asks again
         self.gateway = Gateway(self.host_dir, self.host_dir / "profile.json", self.keys, factory)
         self.record = Record(self.host_dir / "record.jsonl")
+        self.shell_record_person()
         self.procs: dict[str, subprocess.Popen] = {}
         self.stage_info: dict[str, dict] = {}
         self.clavis_service = clavis_service     # an address given from outside (tests); otherwise Clavis is built in
@@ -220,6 +232,7 @@ class Host:
         self.clavis = None
         self.builtin_clavis = builtin_clavis and not clavis_service
         self.extra_allow = extra_allow or {}
+        self.require_sign_in = require_sign_in
         self._stop = threading.Event()
         self.shell = App(ROOT / "shell", name="shell")
         self.gw = App(ROOT / "no-pages", name="gateway")   # the gateway serves no pages, only model calls
@@ -229,6 +242,66 @@ class Host:
 
     def _routes(self) -> None:
         s, g = self.shell, self.gw
+        open_paths = ("/api/account", "/api/account/first", "/api/account/signin", "/api/account/signout")
+        s.gate = lambda method, path: None if path in open_paths or self.user else "Sign in to Othello first."
+
+        def admin() -> None:
+            if not self.user or self.user.get("role") != "admin":
+                raise PermissionError("Only an admin can change this. Ask an admin to sign in.")
+
+        @s.route("GET", "/api/account")
+        def account(body, q):
+            return {"user": self.user, "first": not self.accounts.any()}
+
+        @s.route("POST", "/api/account/first")
+        def first_account(body, q):
+            if self.accounts.any():
+                raise PermissionError("Othello already has accounts. Sign in, or ask an admin for one.")
+            user = self.accounts.create(body.get("username"), body.get("name"), body.get("password"), "admin", by="first start")
+            self.record.add("account_created", user["username"], role="admin", first=True)
+            self.sign_in(user)
+            return {"user": self.user}
+
+        @s.route("POST", "/api/account/signin")
+        def sign_in(body, q):
+            user = self.accounts.check(body.get("username"), body.get("password"))
+            if not user:
+                self.record.add("sign_in_refused", "system", username=str(body.get("username") or "")[:40])
+                raise PermissionError("The user name or password is not right.")
+            self.sign_in(user)
+            return {"user": self.user}
+
+        @s.route("POST", "/api/account/signout")
+        def sign_out(body, q):
+            self.sign_out()
+
+        @s.route("POST", "/api/account/password")
+        def change_password(body, q):
+            if not self.user:
+                raise PermissionError("Sign in first.")
+            self.accounts.change_password(self.user["username"], body.get("old"), body.get("new"))
+            self.record.add("password_changed", "person")
+
+        @s.route("GET", "/api/accounts")
+        def accounts(body, q):
+            return {"users": self.accounts.list(), "you": self.user}
+
+        @s.route("POST", "/api/accounts")
+        def add_account(body, q):
+            admin()
+            user = self.accounts.create(body.get("username"), body.get("name"), body.get("password"),
+                                        body.get("role") or "editor", by=self.user["username"])
+            self.record.add("account_created", "person", username=user["username"], role=user["role"])
+            return {"users": self.accounts.list()}
+
+        @s.route("POST", "/api/accounts/remove")
+        def remove_account(body, q):
+            admin()
+            if str(body.get("username") or "").lower() == self.user["username"].lower():
+                raise ValueError("You cannot remove your own account while signed in to it.")
+            self.accounts.remove(body.get("username"))
+            self.record.add("account_removed", "person", username=body.get("username"))
+            return {"users": self.accounts.list()}
 
         @s.route("GET", "/api/config")
         def config(body, q):
@@ -243,6 +316,7 @@ class Host:
 
         @s.route("POST", "/api/settings")
         def save_settings(body, q):
+            admin()
             prof = self.gateway.save_profile(body)
             for provider, key in (body.get("keys") or {}).items():
                 if provider in ("anthropic", "openai_compat"):
@@ -257,6 +331,7 @@ class Host:
 
         @s.route("POST", "/api/engine/download")
         def engine_download(body, q):
+            admin()
             ids = [str(m) for m in body.get("models") or []]
             out = self.gateway.engine().start_download(ids or None, offline=False)
             self.record.add("models_download_started", "person", models=ids)
@@ -277,6 +352,7 @@ class Host:
 
         @s.route("POST", "/api/clavis")
         def clavis_save(body, q):
+            admin()
             from v2.clavis import save_gdelt_choice
             choice = save_gdelt_choice(self.host_dir, str(body.get("gdelt") or ""))
             self.record.add("gdelt_files_choice", "person", choice=choice)
@@ -293,12 +369,53 @@ class Host:
                     return sid
             raise ApiError(403, "not allowed")
 
+        @g.route("GET", "/api/models/which", open_route=True)
+        def which(body, q, headers):
+            """Which model does each task, so a stage's page can say so (and that it is chosen in Settings). No keys."""
+            stage_of(headers)
+            return {"tasks": {t: ("none" if m["provider"] == "none" else f"{m['provider']}/{m['model']}")
+                              for t, m in self.gateway.profile()["models"].items()}}
+
         @g.route("POST", "/api/models/chat", open_route=True)
         def chat(body, q, headers):
             sid = stage_of(headers)
             out = self.gateway.chat(body)
             self.record.add("model_call", sid, task=body.get("task"), model=out["model"], seconds=out["seconds"])
             return out
+
+    # -------------------------------------------------- who is signed in
+
+    def sign_in(self, user: dict) -> None:
+        self.user = {k: user[k] for k in ("username", "name", "role")}
+        self.shell_record_person()
+        self.record.add("signed_in", self.user["username"], role=self.user["role"])
+        for sid in self.stage_info:
+            self.tell(sid)
+
+    def sign_out(self) -> None:
+        if self.user:
+            self.record.add("signed_out", self.user["username"])
+        self.user = None
+        for sid in self.stage_info:
+            self.tell(sid)
+
+    def shell_record_person(self) -> None:
+        self.record.person = lambda: f"{self.user['name']} ({self.user['username']})" if self.user else None
+
+    def tell(self, sid: str) -> None:
+        """Tells a stage who is signed in (or that no one is), with the key only the host and that stage hold."""
+        info = self.stage_info.get(sid) or {}
+        if not info.get("url"):
+            return
+        import urllib.request
+        user = {"username": self.user["username"], "name": f"{self.user['name']} ({self.user['username']})",
+                "role": self.user["role"]} if self.user else None
+        req = urllib.request.Request(info["url"] + "api/who", data=json.dumps({"user": user}).encode(), method="POST",
+                                     headers={"Content-Type": "application/json", "X-Host-Key": info["host_key"]})
+        try:
+            urllib.request.build_opener(urllib.request.ProxyHandler({})).open(req, timeout=10).read()
+        except OSError as e:
+            self.record.add("stage_not_told", "system", stage=sid, error=str(e))
 
     def handover_status(self) -> list[dict]:
         out = []
@@ -330,11 +447,11 @@ class Host:
     def start_stage(self, st: dict) -> None:
         folder = self.data / st["id"]
         folder.mkdir(parents=True, exist_ok=True)
-        token, gw_token = secrets.token_urlsafe(24), secrets.token_urlsafe(24)
+        token, gw_token, host_key = secrets.token_urlsafe(24), secrets.token_urlsafe(24), secrets.token_urlsafe(24)
         ready = folder / "ready.json"
         ready.unlink(missing_ok=True)
         allow = [f"127.0.0.1:{self.gw.port}"] + list(self.extra_allow.get(st["id"], []))
-        clavis = self.clavis_service or self._clavis_url()
+        clavis = (self.clavis_service or self._clavis_url()) if st.get("clavis") else None
         if clavis:
             allow.append(clavis)
         env = {k: v for k, v in os.environ.items() if not k.endswith(("_API_KEY", "_TOKEN", "_SECRET"))}
@@ -343,10 +460,12 @@ class Host:
             env["OTHELLO_CLAVIS_SERVICE"] = self.clavis_file      # the built-in Clavis's address and key
         elif self.clavis_service and os.environ.get("OTHELLO_CLAVIS_SERVICE"):
             env["OTHELLO_CLAVIS_SERVICE"] = os.environ["OTHELLO_CLAVIS_SERVICE"]
-        env["OTHELLO_STAGE_TOKEN"], env["OTHELLO_GATEWAY_TOKEN"] = token, gw_token
+        env["OTHELLO_STAGE_TOKEN"], env["OTHELLO_GATEWAY_TOKEN"], env["OTHELLO_HOST_KEY"] = token, gw_token, host_key
         cmd = stage_command(st["module"]) + ["--dir", str(folder), "--port", "0",
                "--gateway", f"http://127.0.0.1:{self.gw.port}",
                "--allow", ",".join(allow), "--shell-origin", f"http://127.0.0.1:{self.shell.port}"]
+        if self.require_sign_in:
+            cmd.append("--require-sign-in")
         log = open(folder / "helper.log", "ab")
         kwargs = {"creationflags": getattr(subprocess, "CREATE_NO_WINDOW", 0)} if sys.platform.startswith("win") else {}
         self.procs[st["id"]] = subprocess.Popen(cmd, cwd=str(folder), env=env, stdout=log, stderr=subprocess.STDOUT, **kwargs)
@@ -363,9 +482,12 @@ class Host:
             time.sleep(0.1)
         if port is None:
             self.record.add("stage_failed_to_start", "system", stage=st["id"], log=str(folder / "helper.log"))
-            self.stage_info[st["id"]] = {"url": None, "token": token, "gateway_token": gw_token}
+            self.stage_info[st["id"]] = {"url": None, "token": token, "gateway_token": gw_token, "host_key": host_key}
             return
-        self.stage_info[st["id"]] = {"url": f"http://127.0.0.1:{port}/", "token": token, "gateway_token": gw_token}
+        self.stage_info[st["id"]] = {"url": f"http://127.0.0.1:{port}/", "token": token, "gateway_token": gw_token,
+                                     "host_key": host_key, "allow": allow}
+        if self.user:
+            self.tell(st["id"])
 
     def _clavis_url(self) -> str | None:
         from v2.common.clients import clavis_service_file
@@ -375,18 +497,18 @@ class Host:
             return "127.0.0.1:42072"   # Clavis's usual address, allowed even before Clavis is opened
 
     def _copy_handovers(self) -> None:
-        seen: dict[str, float] = {}
+        seen: dict[tuple[str, str], float] = {}
         while not self._stop.is_set():
             for src, dst in HANDOVERS:
                 f = self.data / src / "outbox" / "handover.json"
-                if f.exists() and f.stat().st_mtime != seen.get(src):
+                if f.exists() and f.stat().st_mtime != seen.get((src, dst)):
                     target = self.data / dst / "inbox" / f"{src}.json"
                     target.parent.mkdir(parents=True, exist_ok=True)
                     if target.exists():
                         target.chmod(0o644)
                     shutil.copyfile(f, target)
                     target.chmod(0o444)   # read-only for the receiving stage
-                    seen[src] = f.stat().st_mtime
+                    seen[(src, dst)] = f.stat().st_mtime
                     self.record.add("handover_copied", "system", source=src, to=dst)
             self._stop.wait(1.0)
 
@@ -439,6 +561,10 @@ def main(argv: list[str] | None = None) -> int:
                 time.sleep(3600)
         else:
             import webview
+            try:
+                webview.settings["ALLOW_DOWNLOADS"] = True   # Stage 3's exports can also be saved where you choose
+            except (AttributeError, TypeError):
+                pass
             if host.clavis is not None:
                 host.clavis.attach_window(webview)    # research windows for X and TikTok open from here
             webview.create_window("Othello", url, width=1360, height=900, min_size=(900, 600))

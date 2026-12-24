@@ -38,6 +38,7 @@ class App:
         self.open_routes: dict[tuple[str, str], Callable] = {}   # authenticated their own way (e.g. Clavis's Save panel)
         self.name = name
         self.port = 0
+        self.gate: Callable | None = None   # gate(method, path) -> an error message while no one may act (not signed in)
 
     def route(self, method: str, path: str, open_route: bool = False):
         def deco(fn):
@@ -94,6 +95,9 @@ class App:
                 if needs_token and (not self._origin_ok() or not secrets.compare_digest(
                         self.headers.get("X-Token") or "", app.token)):
                     return self._json(403, {"error": "not allowed"})
+                refused = app.gate(method, path) if needs_token and app.gate else None
+                if refused:
+                    return self._json(401, {"error": refused, "sign_in": True})
                 try:
                     length = min(int(self.headers.get("Content-Length") or 0), 20_000_000)
                     raw = self.rfile.read(length) if length else b""

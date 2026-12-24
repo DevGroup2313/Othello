@@ -1,12 +1,13 @@
 "use strict";
-// Stage 2's page: a list of Stage 1's events; choosing one opens its workspace, with four steps above.
+// Stage 2's page: a list of Stage 1's events; choosing one opens its workspace, with five steps above.
 const view = document.getElementById("view"), jobEl = document.getElementById("job"), stepsEl = document.getElementById("steps");
 let tab = null, S = null, D = null, timer = null, seenJob, stepsSig = null;
 const wordsFor = {};   // search words a person edited, kept while the page redraws
 let chosen = null;
 try { chosen = Number(localStorage.getItem("event:" + location.port)) || null; } catch (e) { /* private window */ }
 const T = tabs(document.getElementById("tabs"), [["events", "Events"], ["record", "Record"]], id => { tab = id; draw(); });
-const SITE = { x: "X", tiktok: "TikTok" };
+const SITE = { x: "X", tiktok: "TikTok", youtube: "YouTube", instagram: "Instagram", facebook: "Facebook", reddit: "Reddit" };
+const PLATFORMS = Object.keys(SITE);   // each opens its own research window, like a small app of its own
 const current = () => D && chosen ? D.events.find(e => e.id === chosen) || null : null;
 // an event's outlets by the names typed in Stage 1 (posts not linked to an event use every name Stage 1 sent)
 const namesFor = e => namer(D && D.names, e ? e.outlets : []);
@@ -62,19 +63,21 @@ function drawSteps() {
   const bySite = {};
   for (const c of caps) bySite[c.platform] = (bySite[c.platform] || 0) + 1;
   const b = e && e.brief, stale = b && n !== b.captures_then;
+  const sent = S.handover, sentStale = sent && D.changed_at && sent.made_at < D.changed_at;
   let next = null;
   if (!e) next = D.events.length ? 1 : null;
   else if (!n) next = 2;
   else if (read < n) next = 3;
   else if (!b || stale) next = 4;
+  else if (!sent || sentStale) next = 5;
   const steps = [
     { n: 1, title: "Choose an event", done: !!e,
-      what: e ? e.title : D.events.length ? `${plural(D.events.length, "event")} from Stage 1. Pick one below.` : "No events from Stage 1 yet. In Stage 1, use step 4, “Send to Stage 2”.",
+      what: e ? e.title : D.events.length ? `${plural(D.events.length, "event")} from Stage 1. Pick one below.` : "No events from Stage 1 yet. In Stage 1, use step 4, “Send to Stages 2 and 3”.",
       buttons: e ? [["All events", () => choose(null), true]] : [] },
     { n: 2, title: "Search and save posts", done: n > 0, words: !!e,
       what: !e ? "Choose an event first." : n ? `${plural(n, "post")} saved (` + Object.entries(bySite).map(([k, v]) => `${v} from ${SITE[k] || k}`).join(", ") + ")."
-        : "No posts saved yet.",
-      buttons: e ? [["Search on X", () => browse(e.id, "x")], ["Search on TikTok", () => browse(e.id, "tiktok")]] : [], off: !e },
+        : "No posts saved yet. Each platform opens in its own window.",
+      buttons: [], platforms: !!e, off: !e },
     { n: 3, title: "Read the saved posts", done: n > 0 && read === n,
       what: !e ? "Choose an event first." : !n ? "Save posts first." : `${read} of ${plural(n, "post")} read.`,
       buttons: [["Read the saved posts", () => run("/api/read", { event_id: e.id })]], off: !e || !n || read === n },
@@ -82,9 +85,14 @@ function drawSteps() {
       what: !e ? "Choose an event first." : b ? `Written ${short(b.made_at)} from ${plural(b.captures_then, "post")}${stale ? "; saved posts have changed since" : ""}.`
         : n ? "Not written yet." : "Save posts first.",
       buttons: [[b ? "Write it again" : "Write the brief", () => run("/api/brief", { event_id: e.id })]], off: !e || !n },
+    { n: 5, title: "Send to Stage 3", done: !!sent && !sentStale,
+      what: sent ? `Sent ${short(sent.made_at, true)}: ${plural(sent.posts, "post")} from ${plural(sent.events, "event")}${sentStale ? "; posts have changed since" : ""}.`
+        : "Not sent yet. Stage 3 (Review and writing) uses the posts as sources.",
+      buttons: [[sent ? "Send again" : "Send to Stage 3", sendToStage3, true]], off: false },
   ];
+  stepsEl.style.setProperty("--n", steps.length);
   // redraw only when something changed, so search words being typed are not lost
-  const sig = JSON.stringify([steps.map(x => [x.what, x.done, x.off, x.buttons.map(y => y[0])]), next, j && [j.step, j.name], e && e.id]);
+  const sig = JSON.stringify([steps.map(x => [x.what, x.done, x.off, x.buttons.map(y => y[0])]), next, j && [j.step, j.name], e && e.id, !!j]);
   if (sig === stepsSig) return;
   stepsSig = sig;
   fill(stepsEl, steps.map(x => {
@@ -94,6 +102,9 @@ function drawSteps() {
       running ? h("div", { class: "tag" }, "Running now") : x.n === next ? h("div", { class: "tag" }, "Next step") : null,
       h("div", { class: "what" }, x.what),
       x.words ? wordsInput(e) : null,
+      x.platforms ? h("div", { class: "row platforms" }, h("span", { class: "small soft" }, "Search on:"),
+        PLATFORMS.map(p => h("button", { class: x.n === next ? "primary" : null, disabled: j ? true : null,
+          title: `Opens ${SITE[p]}'s own search in its own window`, onclick: () => browse(e.id, p) }, SITE[p]))) : null,
       x.buttons.length ? h("div", { class: "row" }, x.buttons.map(([label, fn, always]) => h("button", {
         class: x.n === next ? "primary" : null, disabled: (x.off && !always) || (j && !always) ? true : null,
         title: j && !always ? `Wait for “${j.name}” to finish` : null, onclick: fn }, label))) : null);
@@ -112,12 +123,17 @@ function wordsInput(e) {
 function fitWords(box) { box.style.height = "auto"; box.style.height = box.scrollHeight + 2 + "px"; }
 addEventListener("resize", () => { const box = document.getElementById("search-words"); if (box) fitWords(box); });
 
+async function sendToStage3() {
+  try { const r = await api("/api/handover", {}); say(jobEl, `Sent ${plural(r.events, "event")} to Stage 3.`); stepsSig = null; poll(); }
+  catch (err) { say(jobEl, err.message, true); }
+}
+
 async function browse(eventId, site) {
   const e = D.events.find(x => x.id === eventId);
   const words = wordsFor[eventId] ?? e.search_words;
   try {
     await api("/api/browse", { event_id: eventId, site, words });
-    say(jobEl, `Clavis opened ${SITE[site]}'s search in its research window. Posts you save there appear below.`);
+    say(jobEl, `${SITE[site]}'s own search opened in its own window. Posts you save there appear below.`);
   } catch (err) { say(jobEl, err.message, true); }
 }
 
@@ -135,7 +151,7 @@ function countBadge(e, small) {
 }
 
 function list() {
-  if (!D.events.length) return fill(view, clavisNote(), h("p", { class: "soft" }, "No events from Stage 1 yet. In Stage 1, use step 4, “Send to Stage 2”."), unfiled());
+  if (!D.events.length) return fill(view, clavisNote(), h("p", { class: "soft" }, "No events from Stage 1 yet. In Stage 1, use step 4, “Send to Stages 2 and 3”."), unfiled());
   fill(view, clavisNote(),
     h("p", { class: "small soft" }, `${plural(D.events.length, "event")} from Stage 1, sent ${short(S && S.inbox.made_at, true)}. Newest first, by each story's latest report.`),
     h("table", { class: "pick" }, h("tr", {}, h("th", {}, "Outlets"), h("th", {}, "Event"), h("th", {}, "Saved posts"), h("th", {}, "Brief"), h("th")),
@@ -150,8 +166,8 @@ function list() {
           h("td", { class: "fit" }, h("button", { onclick: ev => { ev.stopPropagation(); choose(e.id); } }, "Open")));
       })),
     unfiled(),
-    h("p", { class: "small soft" }, "Stage 2's hand-over is for Stage 3, which is not rebuilt yet. ",
-      h("button", { class: "small", onclick: async () => { try { const r = await api("/api/handover", {}); say(jobEl, `Hand-over written for ${plural(r.events, "event")}.`); } catch (err) { say(jobEl, err.message, true); } } }, "Write it now")));
+    h("p", { class: "small soft" }, "Saved posts reach Stage 3 (Review and writing) when you send them: step 5. ",
+      h("button", { class: "small", onclick: sendToStage3 }, "Send to Stage 3 now")));
 }
 
 function unfiled() {
@@ -197,7 +213,7 @@ function captureRow(c, all) {
   const mover = c.event_id === null ? h("select", { onchange: async ev => { await api("/api/captures/move", { id: c.id, event_id: Number(ev.target.value) }); draw(); } },
     h("option", {}, "Link to an event…"), all.map(e => h("option", { value: e.id }, e.title.slice(0, 70)))) : null;
   return h("div", { class: "version" },
-    h("div", { class: "row small" }, h("span", { class: "chip" }, SITE[c.platform] || c.platform), h("strong", {}, c.handle || "author unknown"), link(c.url, "open the post"),
+    h("div", { class: "row small" }, h("span", { class: "chip" }, SITE[c.platform] || c.platform), c.handle ? h("strong", {}, c.handle) : authorInput(c), link(c.url, "open the post"),
       h("span", { class: "soft" }, "saved by " + c.by + " · " + short(c.saved_at)), h("span", { class: "grow" }), mover,
       h("button", { onclick: async () => { await api("/api/captures/remove", { id: c.id }); draw(); } }, "Remove")),
     c.selected ? h("blockquote", {}, c.selected.length > 600 ? c.selected.slice(0, 600) + "…" : c.selected) : h("div", { class: "small soft" }, c.title || ""),
@@ -207,6 +223,13 @@ function captureRow(c, all) {
       r.firsthand ? h("span", { class: "chip ok" }, "says they saw it") : null,
       (r.links_to_news || []).map(l => h("div", {}, `${l.relation} the news claim: “${l.news}” (${nm(l.outlet)})`)),
       r.new_information ? h("div", {}, "New: " + r.new_information) : null) : h("div", { class: "small soft" }, "Not read yet."));
+}
+
+// YouTube videos and Reddit posts do not show their author in the address: the person writes it as the post shows it
+function authorInput(c) {
+  const box = h("input", { class: "author", placeholder: "Add the author, as the post shows it" });
+  return h("span", { class: "row" }, box, h("button", { class: "small", onclick: async () => {
+    try { await api("/api/captures/author", { id: c.id, author: box.value }); draw(); } catch (err) { say(jobEl, err.message, true); } } }, "Save"));
 }
 
 function addByHand(e) {

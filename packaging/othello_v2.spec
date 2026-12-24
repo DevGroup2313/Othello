@@ -29,6 +29,7 @@ datas = [
     (str(ROOT / "v2" / "common" / "page"), "v2/common/page"),
     (str(ROOT / "v2" / "stage1" / "page"), "v2/stage1/page"),
     (str(ROOT / "v2" / "stage2" / "page"), "v2/stage2/page"),
+    (str(ROOT / "v2" / "stage3" / "page"), "v2/stage3/page"),
     (str(ROOT / "build" / "THIRD_PARTY_NOTICES-v2.txt"), "."),
     (str(CLAVIS / "README.md"), "clavis-othello"),      # carries Clavis's copyright notice
 ] + [(str(f), "clavis-othello/platforms/desktop") for f in CLAVIS_FILES]

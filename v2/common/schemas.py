@@ -48,4 +48,16 @@ SCHEMAS = {
         "new_leads": {"type": "array", "items": _obj({"lead": STR, "posts": NUMS})},
         "notable_posts": {"type": "array", "items": _obj({"post": {"type": "integer"}, "why": STR})},
         "to_check_next": STRS}),
+    "fact_sheet": _obj({
+        "headline": STR,
+        "summary": _obj({"text": STR, "sources": NUMS}),
+        "facts": {"type": "array", "maxItems": 15, "items": _obj({"text": STR, "sources": NUMS})},
+        "differences": {"type": "array", "maxItems": 6, "items": _obj({
+            "topic": STR, "accounts": {"type": "array", "maxItems": 8, "items": _obj({"says": STR, "sources": NUMS})}})},
+        "on_social_media": {"type": "array", "maxItems": 8, "items": _obj({"text": STR, "sources": NUMS})},
+        "open_questions": {"type": "array", "maxItems": 8, "items": STR}}),
+    "writing_check": _obj({
+        "suggestions": {"type": "array", "maxItems": 12, "items": _obj({
+            "original": STR, "replacement": STR,
+            "kind": {"type": "string", "enum": ["spelling", "grammar", "punctuation", "clarity"]}, "why": STR})}}),
 }

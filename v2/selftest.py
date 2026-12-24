@@ -11,6 +11,7 @@ import hashlib
 import io
 import json
 import os
+import secrets
 import sys
 import tempfile
 import time
@@ -56,10 +57,13 @@ def selftest(engine_chat: list[str] | None = None, report_path: str | None = Non
         url = host.start(0)
         out = {}
         try:
+            # sign-in: the first account becomes the admin, and every stage hears who is signed in
+            user = host.accounts.create("selftest", "Self-test", secrets.token_urlsafe(12), "admin", by="self-test")
+            host.sign_in(user)
             status, page = _get(url)
             assert status == 200 and b"Othello" in page, "the main page is missing"
             assert _get(url + "common/base.js")[0] == 200, "the shared page script is missing"
-            for st in ("stage1", "stage2"):
+            for st in ("stage1", "stage2", "stage3"):
                 info = host.stage_info.get(st) or {}
                 log = data / st / "helper.log"
                 assert info.get("url"), f"{st} did not start: " + (log.read_text(errors="replace")[-600:] if log.exists() else "no log")

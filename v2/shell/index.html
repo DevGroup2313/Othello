@@ -7,15 +7,17 @@
 <link rel="stylesheet" href="/common/base.css"><link rel="stylesheet" href="shell.css">
 </head>
 <body>
-<nav id="nav">
+<section id="signin" class="hidden"></section>
+<nav id="nav" class="hidden">
   <div class="brand">Othello <span class="soft small">v2</span></div>
   <div id="stages"></div>
   <hr>
   <button data-view="settings">Settings</button>
   <button data-view="record">Record</button>
   <div id="handovers" class="small soft"></div>
+  <div id="who" class="small soft"></div>
 </nav>
-<main id="main">
+<main id="main" class="hidden">
   <div id="frames"></div>
   <section id="settings" class="view hidden"></section>
   <section id="record" class="view hidden"></section>

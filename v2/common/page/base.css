@@ -61,7 +61,7 @@ details.help ol, details.help p { margin: 8px 0 0; }
 details.help li { margin: 4px 0; }
 
 /* guided steps: what each step last did, and which step comes next */
-.steps { list-style: none; padding: 0; margin: 10px 0; display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 8px; counter-reset: step; }
+.steps { list-style: none; padding: 0; margin: 10px 0; display: grid; grid-template-columns: repeat(var(--n, 4), minmax(0, 1fr)); gap: 8px; counter-reset: step; }
 .step { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 10px 12px; display: flex; flex-direction: column; gap: 4px; }
 .step .head { display: flex; align-items: center; gap: 8px; font-weight: 600; }
 .step .num { flex: none; width: 22px; height: 22px; border-radius: 50%; display: grid; place-items: center; font-size: 12px; background: var(--chip); color: var(--soft); }
@@ -100,3 +100,6 @@ button.link { border: 0; background: none; color: var(--accent); padding: 0; tex
 .takeaway { font-size: 15px; font-weight: 600; margin: 6px 0; }
 .step label.words { display: flex; flex-direction: column; gap: 3px; margin: 2px 0; font-size: 12.5px; color: var(--soft); }
 .step textarea.words { min-height: 0; resize: none; overflow: hidden; line-height: 1.35; font-size: 14px; color: var(--ink); }
+.step .platforms { flex-wrap: wrap; gap: 4px; }
+.step .platforms button { padding: 3px 8px; font-size: 12.5px; }
+input.author { width: 16em; font-size: 12.5px; padding: 2px 6px; }

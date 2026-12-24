@@ -62,6 +62,7 @@ class BuiltInClavis:
         self.research = None
         self.webview = None
         self.window = None
+        self.windows: dict = {}   # one research window per platform
         self.info: dict | None = None
         self._lock = threading.Lock()
 
@@ -100,15 +101,23 @@ class BuiltInClavis:
         if self.service is not None:
             self.service.STATE["browse"] = self.browse
 
+    PLATFORM_NAMES = {"x": "X", "tiktok": "TikTok", "youtube": "YouTube", "instagram": "Instagram",
+                      "facebook": "Facebook", "reddit": "Reddit"}
+
     def browse(self, url: str, capture: dict | None = None) -> bool:
+        """Each platform has its own research window, like a small app of its own: searching X again replaces only
+        X's window, and TikTok's stays open. All the windows share Othello's browser storage, so a sign-in is kept."""
         if self.webview is None or self.research is None or not isinstance(capture, dict):
             return False
+        platform = str(capture.get("platform") or "")
+        name = self.PLATFORM_NAMES.get(platform)
         with self._lock:
             w, _bridge = self.research.open_research_window(
-                self.webview, url, capture, title="Othello", by="a person, in Othello's research window",
-                log=self.log, previous=self.window, background="#f7f4ed")
+                self.webview, url, capture, title=name or "Othello", by="a person, in Othello's research window",
+                log=self.log, previous=self.windows.get(platform or "?"), background="#f7f4ed")
             if w is None:
                 return False
+            self.windows[platform or "?"] = w
             self.window = w
             return True
 

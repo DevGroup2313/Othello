@@ -25,6 +25,9 @@ def parse_args(argv=None):
     p.add_argument("--gateway-token", default=os.environ.get("OTHELLO_GATEWAY_TOKEN"))
     p.add_argument("--allow", default="")
     p.add_argument("--shell-origin", default="")
+    p.add_argument("--require-sign-in", action="store_true", help="refuse a person's actions while no one is signed in")
+    # the host's own key, for telling this stage who is signed in (from the environment, like the others)
+    p.add_argument("--host-key", default=os.environ.get("OTHELLO_HOST_KEY"))
     args = p.parse_args(argv)
     if not args.token or not args.gateway_token:
         p.error("the stage's keys are missing (OTHELLO_STAGE_TOKEN and OTHELLO_GATEWAY_TOKEN)")
@@ -71,6 +74,23 @@ class Jobs:
         return {"current": self.current, "last": self.last}
 
 
+class Session:
+    """Who is signed in to Othello, as the host tells this stage. The host signs people in (v2/accounts.py); a stage
+    only hears the result. With --require-sign-in, a person's actions are refused while no one is signed in."""
+
+    def __init__(self, required: bool = False):
+        self.required = required
+        self.user: dict | None = None
+
+    def name(self) -> str:
+        return self.user["name"] if self.user else "a person"
+
+    def gate(self, method: str, path: str) -> str | None:
+        if self.required and self.user is None and path != "/api/me":
+            return "Sign in to Othello first."
+        return None
+
+
 def setup(stage: str, page_dir: Path, argv=None):
     args = parse_args(argv)
     sb = Sandbox(args.dir, [a for a in args.allow.split(",") if a], stage=stage)
@@ -79,6 +99,26 @@ def setup(stage: str, page_dir: Path, argv=None):
     app = App(page_dir, token=args.token, name=stage)
     clavis = Clavis(sb)
     models = Models(sb, args.gateway, args.gateway_token)
+    session = Session(required=args.require_sign_in)
+    record.person = session.name
+    app.gate = session.gate
+    app.session = session
+
+    @app.route("POST", "/api/who", open_route=True)
+    def who(body, q, headers):
+        """The host says who is signed in (or that no one is). Only the host holds this key."""
+        import secrets
+        if not args.host_key or not secrets.compare_digest(headers.get("X-Host-Key") or "", args.host_key):
+            raise PermissionError("not allowed")
+        user = body.get("user")
+        session.user = ({"name": str(user.get("name") or user.get("username"))[:80], "username": str(user.get("username"))[:40],
+                         "role": user.get("role")} if isinstance(user, dict) and user.get("username") else None)
+        return {"user": session.user}
+
+    @app.route("GET", "/api/me")
+    def me(body, q):
+        return {"user": session.user, "required": session.required}
+
     return args, sb, record, app, clavis, models
 
 

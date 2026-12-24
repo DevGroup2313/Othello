@@ -14,7 +14,17 @@ function show(id) {
   try { localStorage.setItem("shell:view", id); } catch (e) { /* ignore */ }
 }
 
+let ME = null;   // who is signed in
+
+// Everyone signs in when Othello opens (the first account becomes the admin), so each stage's record shows who did what.
 async function boot() {
+  const acc = await api("/api/account");
+  if (!acc.user) return signIn(acc.first);
+  ME = acc.user;
+  document.getElementById("signin").classList.add("hidden");
+  for (const id of ["nav", "main"]) document.getElementById(id).classList.remove("hidden");
+  fill(document.getElementById("who"), h("div", {}, `Signed in as ${ME.name} (${ME.role})`),
+    h("button", { onclick: async () => { try { await api("/api/account/signout", {}); } catch (e) { /* ignore */ } location.reload(); } }, "Sign out"));
   const cfg = await api("/api/config");
   const nav = document.getElementById("stages");
   for (const st of cfg.stages) {
@@ -22,7 +32,7 @@ async function boot() {
     navButtons[st.id] = b; nav.appendChild(b);
     if (st.url) {
       const f = h("iframe", { src: st.url, title: st.name, class: "hidden",
-        sandbox: "allow-scripts allow-forms allow-same-origin allow-popups allow-popups-to-escape-sandbox" });
+        sandbox: "allow-scripts allow-forms allow-same-origin allow-popups allow-popups-to-escape-sandbox allow-downloads" });
       frames[st.id] = f; document.getElementById("frames").appendChild(f);
     }
   }
@@ -32,6 +42,30 @@ async function boot() {
   try { start = localStorage.getItem("shell:view") || start; } catch (e) { /* ignore */ }
   show(navButtons[start] ? start : cfg.stages[0].id);
   setInterval(async () => { try { drawHandovers((await api("/api/config")).handovers); } catch (e) { /* ignore */ } }, 5000);
+}
+
+function signIn(first) {
+  const box = document.getElementById("signin");
+  const user = h("input", { autocomplete: "username", autofocus: true });
+  const name = h("input", { autocomplete: "name" });
+  const pass = h("input", { type: "password", autocomplete: first ? "new-password" : "current-password" });
+  const again = h("input", { type: "password", autocomplete: "new-password" });
+  const msg = h("div", { class: "status hidden" });
+  const go = async () => {
+    if (first && pass.value !== again.value) return say(msg, "The two passwords are not the same.", true);
+    try {
+      await api(first ? "/api/account/first" : "/api/account/signin", { username: user.value, name: name.value, password: pass.value });
+      location.reload();
+    } catch (e) { say(msg, e.message, true); }
+  };
+  for (const i of [user, name, pass, again]) i.addEventListener("keydown", ev => { if (ev.key === "Enter") go(); });
+  fill(box, h("h1", {}, first ? "Welcome to Othello" : "Sign in to Othello"),
+    h("p", { class: "small soft" }, first ? "Create the first account. It is an admin account: it can change Settings and add accounts for other people. Your password is kept only as a scrambled fingerprint (a hash) on this computer."
+      : "Each stage's record shows who did what, so everyone signs in."),
+    h("label", {}, "User name", user), first ? h("label", {}, "Your name, as the record shows it", name) : null,
+    h("label", {}, "Password" + (first ? " (at least 8 characters)" : ""), pass), first ? h("label", {}, "The password again", again) : null,
+    h("button", { class: "primary", onclick: go }, first ? "Create the account" : "Sign in"), msg);
+  box.classList.remove("hidden");
 }
 
 function drawHandovers(list) {
@@ -70,12 +104,39 @@ async function drawSettings() {
   drawEngine(engineBox);
   const newsBox = h("div", { class: "panel" }, h("h3", {}, "News search (Clavis)"), h("div", { class: "soft small" }, "Loading…"));
   drawNews(newsBox);
+  const accountsBox = h("div", { class: "panel" }, h("h3", {}, "Accounts"), h("div", { class: "soft small" }, "Loading…"));
+  drawAccounts(accountsBox);
+  if (ME && ME.role !== "admin") { save.disabled = true; save.title = "Only an admin can change Settings"; }
   fill(el, h("h1", {}, "Settings"),
+    ME && ME.role !== "admin" ? h("div", { class: "status" }, "You are signed in as an editor: only an admin can change Settings.") : null,
     h("p", { class: "soft" }, "Each task can use a different model. Stages never see API keys: they ask Othello for a task and Othello uses the model chosen here. The model tests (see the README) say which is the smallest that does each task well."),
     h("div", { class: "panel" }, h("table", {}, h("tr", {}, h("th", {}, "Task"), h("th", {}, "Model from"), h("th", {}, "Model")), rows)),
     h("div", { class: "panel" }, h("h3", {}, "Connections"), h("label", {}, "Ollama address"), ollama,
       h("label", {}, "OpenAI-compatible address"), compat, h("h3", {}, "Keys (kept encrypted on this computer)"), akey, okey),
-    save, msg, engineBox, newsBox);
+    save, msg, engineBox, newsBox, accountsBox);
+}
+
+async function drawAccounts(box) {
+  let r;
+  try { r = await api("/api/accounts"); } catch (e) { return fill(box, h("h3", {}, "Accounts"), h("div", { class: "status bad" }, e.message)); }
+  const admin = ME && ME.role === "admin";
+  const msg = h("div", { class: "status hidden" });
+  const u = h("input", { placeholder: "user name" }), n = h("input", { placeholder: "name, as the record shows it" });
+  const p = h("input", { type: "password", placeholder: "password (8 characters or more)" });
+  const role = h("select", {}, h("option", { value: "editor" }, "editor"), h("option", { value: "admin" }, "admin"));
+  const old = h("input", { type: "password", placeholder: "current password" }), fresh = h("input", { type: "password", placeholder: "new password" });
+  fill(box, h("h3", {}, "Accounts"),
+    h("table", { class: "accounts" }, h("tr", {}, h("th", {}, "User name"), h("th", {}, "Name"), h("th", {}, "Role"), h("th")),
+      r.users.map(x => h("tr", {}, h("td", {}, x.username), h("td", {}, x.name), h("td", {}, x.role),
+        h("td", {}, admin && x.username !== ME.username ? h("button", { class: "small", onclick: async () => {
+          if (!confirm(`Remove ${x.username}'s account? Their entries in the record stay.`)) return;
+          try { await api("/api/accounts/remove", { username: x.username }); drawAccounts(box); } catch (e) { say(msg, e.message, true); } } }, "Remove") : null)))),
+    admin ? [h("h3", {}, "Add an account"), h("div", { class: "row" }, u, n, p, role,
+      h("button", { onclick: async () => { try { await api("/api/accounts", { username: u.value, name: n.value, password: p.value, role: role.value }); drawAccounts(box); } catch (e) { say(msg, e.message, true); } } }, "Add"))]
+      : h("p", { class: "small soft" }, "An admin can add accounts."),
+    h("h3", {}, "Change your password"), h("div", { class: "row" }, old, fresh,
+      h("button", { onclick: async () => { try { await api("/api/account/password", { old: old.value, new: fresh.value }); old.value = fresh.value = ""; say(msg, "Your password is changed."); } catch (e) { say(msg, e.message, true); } } }, "Change")),
+    msg);
 }
 
 // Clavis, built in: GDELT's 15-minute files (what they cover, the choice, and the credit GDELT's terms ask for)

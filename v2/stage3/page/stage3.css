@@ -1,0 +1,46 @@
+/* Stage 3's own additions to the shared look (base.css). */
+.sec { margin-top: 18px; }
+.sec > h2 { display: flex; align-items: baseline; gap: 8px; }
+.sec > h2 .num { flex: none; width: 24px; height: 24px; border-radius: 50%; display: inline-grid; place-items: center; font-size: 12.5px;
+  background: var(--accent); color: #fff; }
+.sec > p.small { margin-top: 0; }
+.cols { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 12px; align-items: start; }
+.cols.editor-cols { grid-template-columns: minmax(0, 1.6fr) minmax(0, 1fr); }
+@media (max-width: 1000px) { .cols, .cols.editor-cols { grid-template-columns: 1fr; } }
+textarea.notes { min-height: 130px; line-height: 1.45; }
+textarea.editor { min-height: 360px; font: 15px/1.55 Georgia, "Times New Roman", serif; resize: vertical; }
+.src { border-top: 1px solid var(--line); padding: 7px 0; display: flex; flex-direction: column; gap: 3px; }
+.src:first-of-type { border-top: 0; }
+.src .top { display: flex; gap: 6px; align-items: baseline; flex-wrap: wrap; }
+.src .n { font-weight: 700; color: var(--accent); }
+.src .text { flex: 1; min-width: 12em; }
+.src.removed { opacity: .6; }
+.refs a { margin-right: 8px; }
+.opt { border-top: 1px solid var(--line); padding: 6px 0; display: flex; gap: 8px; align-items: flex-start; }
+.opt:first-child { border-top: 0; }
+.opt .body { flex: 1; min-width: 0; }
+.opt button { flex: none; }
+.chip.match { background: var(--agree); color: var(--ok); }
+.chip.warn { background: var(--conflict); color: var(--warn); }
+.chip.label { background: var(--panel); border: 1px solid var(--line); }
+.cite-list { max-height: 440px; overflow: auto; }
+.cite-row { display: flex; gap: 6px; align-items: baseline; padding: 3px 0; border-top: 1px solid var(--line); font-size: 12.5px; }
+.cite-row:first-child { border-top: 0; }
+.cite-row span.grow { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.cite-row button { padding: 1px 8px; font-size: 12px; }
+.sugg { display: flex; gap: 8px; align-items: baseline; padding: 5px 0; border-top: 1px solid var(--line); flex-wrap: wrap; }
+.sugg:first-child { border-top: 0; }
+.sugg .del { text-decoration: line-through; color: var(--bad); }
+.sugg .ins { color: var(--ok); font-weight: 600; }
+.sugg.done { opacity: .55; }
+.issue { padding: 3px 0; }
+.issue.bad { color: var(--bad); }
+.issue.warn { color: var(--warn); }
+pre.out { white-space: pre-wrap; word-break: break-word; max-height: 380px; overflow: auto; background: var(--panel); border: 1px solid var(--line);
+  border-radius: 8px; padding: 10px; font: 13px/1.5 ui-monospace, Menlo, Consolas, monospace; }
+.preview { font: 15px/1.55 Georgia, "Times New Roman", serif; white-space: pre-wrap; }
+.preview-refs p { padding-left: 2em; text-indent: -2em; margin: 4px 0; font-size: 13.5px; }
+.radios { display: flex; gap: 14px; flex-wrap: wrap; align-items: center; margin: 4px 0; }
+.radios label { display: inline-flex; gap: 5px; align-items: center; }
+.doc { margin-top: 12px; }
+.mine { border-left: 3px solid var(--accent); padding-left: 10px; }

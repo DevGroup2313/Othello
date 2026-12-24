@@ -12,3 +12,11 @@ body { padding: 0; display: flex; height: 100vh; overflow: hidden; }
 .dot.on { background: var(--ok); }
 @media (max-width: 700px) { body { flex-direction: column; height: auto; overflow: visible; } #nav { width: 100%; }
   #main { min-height: 80vh; } #frames iframe { position: static; height: 80vh; } }
+#who { margin: 12px 8px; }
+#who button { display: inline; width: auto; padding: 2px 6px; margin: 4px 0 0; border: 1px solid var(--line); }
+#signin { margin: auto; width: min(420px, 92vw); padding: 24px; background: var(--panel); border: 1px solid var(--line); border-radius: 12px; }
+#signin h1 { margin-bottom: 6px; }
+#signin label { display: block; margin-top: 10px; font-size: 13px; color: var(--soft); }
+#signin input { width: 100%; margin-top: 3px; }
+#signin button.primary { margin-top: 14px; width: 100%; }
+.accounts td, .accounts th { padding: 4px 8px; }

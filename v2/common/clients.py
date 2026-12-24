@@ -103,6 +103,14 @@ class Models:
             raise ServiceError(out.get("error") or f"the model gateway answered HTTP {status}")
         return out
 
+    def which(self) -> dict:
+        """Which model does each task ("builtin/qwen3-4b-2507", or "none" for by hand), so a page can say so. No keys."""
+        status, _h, raw = self.sb.fetch(self.url + "/api/models/which", headers={"X-Token": self.token}, timeout=10)
+        out = json.loads(raw or b"{}")
+        if status >= 400:
+            raise ServiceError(out.get("error") or f"the model gateway answered HTTP {status}")
+        return out.get("tasks") or {}
+
     def embed(self, texts: list[str]) -> list[list[float]]:
         status, _h, raw = self.sb.fetch(self.url + "/api/models/embed", data=json.dumps({"texts": texts}).encode(),
                                         method="POST", headers={"X-Token": self.token, "Content-Type": "application/json"},

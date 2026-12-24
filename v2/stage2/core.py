@@ -1,7 +1,8 @@
 """Stage 2: what people are saying about the events Stage 1 found.
 
-Posts are never collected by a program. A person searches X or TikTok themselves, signed in with their own
-account, in Clavis's research window, and presses "Save to Othello" on the posts they choose. Only the address,
+Posts are never collected by a program. A person searches X, TikTok, YouTube, Instagram, Facebook or Reddit
+themselves, signed in with their own account, in that platform's own research window (one per platform, like a
+small app of its own), and presses "Save to Othello" on the posts they choose. Only the address,
 the author's handle (taken from the address), the words the person selected and their note arrive here. A person
 can also add a link, pasted words or a screenshot by hand.
 
@@ -49,16 +50,39 @@ def now() -> str:
     return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
 
 
+PLATFORMS = {"x": "X", "tiktok": "TikTok", "youtube": "YouTube", "instagram": "Instagram", "facebook": "Facebook",
+             "reddit": "Reddit"}
+
+
 def platform_and_handle(url: str) -> tuple[str, str | None]:
+    """The platform and, where the address shows it, the author. YouTube videos and Reddit posts do not carry the
+    author in their address: the person adds it (Stage 2's "Add the author")."""
     u = urllib.parse.urlsplit(url or "")
     host = (u.hostname or "").lower().removeprefix("www.").removeprefix("mobile.").removeprefix("m.")
     parts = [p for p in u.path.split("/") if p]
+    first = parts[0] if parts else ""
     if host in ("x.com", "twitter.com"):
-        handle = parts[0] if parts and parts[0] not in ("search", "i", "home", "explore", "hashtag", "settings") else None
+        handle = first if first and first not in ("search", "i", "home", "explore", "hashtag", "settings") else None
         return "x", ("@" + handle) if handle else None
     if host.endswith("tiktok.com"):
         handle = next((p for p in parts if p.startswith("@")), None)
         return "tiktok", handle
+    if host in ("youtube.com", "youtu.be") or host.endswith(".youtube.com"):
+        handle = next((p for p in parts if p.startswith("@")), None)
+        return "youtube", handle
+    if host == "instagram.com" or host.endswith(".instagram.com"):
+        if first == "stories" and len(parts) > 1:
+            return "instagram", "@" + parts[1]
+        skip = ("p", "reel", "reels", "tv", "explore", "stories", "accounts", "direct")
+        return "instagram", ("@" + first) if first and first not in skip else None
+    if host in ("facebook.com", "fb.com", "fb.watch") or host.endswith(".facebook.com"):
+        skip = ("permalink.php", "story.php", "photo.php", "photo", "photos", "watch", "groups", "reel", "share", "search",
+                "events", "profile.php", "videos", "people", "hashtag")
+        return "facebook", first if first and first not in skip else None
+    if host == "reddit.com" or host.endswith(".reddit.com") or host == "redd.it":
+        if first in ("user", "u") and len(parts) > 1:
+            return "reddit", "u/" + parts[1]
+        return "reddit", None
     return (host or "other"), None
 
 
@@ -182,6 +206,20 @@ class Stage2:
             return {"duplicate": True}
         self.record.add("post_saved", by, capture=cid, platform=platform, handle=handle, event=event_id)
         return {"id": cid, "platform": platform, "handle": handle}
+
+    def set_author(self, capture_id: int, author: str, by: str) -> dict:
+        """The author as the post shows it, for posts whose address does not say (YouTube videos, Reddit posts)."""
+        author = " ".join(str(author or "").split())[:80]
+        if not author:
+            raise ValueError("Write the author's name or handle as the post shows it.")
+        self.x("UPDATE captures SET handle = ? WHERE id = ?", (author, capture_id))
+        self.record.add("post_author_added", by, capture=capture_id, author=author)
+        return {"id": capture_id, "handle": author}
+
+    def handover_state(self) -> dict | None:
+        doc = self.sb.read_json("outbox/handover.json", default=None)
+        return {"made_at": doc.get("made_at"), "events": len(doc.get("events") or []),
+                "posts": sum(len(e.get("posts") or []) for e in doc.get("events") or [])} if doc else None
 
     def captures(self, event_id: int | None = None) -> list[dict]:
         rows = self.q("SELECT c.*, r.result AS reading, r.model AS read_by FROM captures c LEFT JOIN readings r ON "
@@ -342,7 +380,8 @@ class Stage2:
             caps = self.captures(e["id"])
             events.append({"id": e["id"], "title": e["title"], "brief": briefs.get(e["id"]),
                            "posts": [{"author": c["handle"], "platform": c["platform"], "url": c["url"],
-                                      "excerpt": (c["selected"] or "")[:280], "reading": c["reading"]} for c in caps]})
+                                      "excerpt": (c["selected"] or "")[:280], "title": (c["title"] or "")[:300],
+                                      "saved_at": c["saved_at"], "saved_by": c["by"], "reading": c["reading"]} for c in caps]})
         doc = handover_doc("stage2", "reactions", {"events": events, "caveats": CAVEATS,
                                                    "note": "Authors keep their work: each post is attributed and linked."})
         self.sb.write_json("outbox/handover.json", doc)

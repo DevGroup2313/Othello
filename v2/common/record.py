@@ -13,6 +13,7 @@ from pathlib import Path
 class Record:
     def __init__(self, path: Path):
         self.path = Path(path)
+        self.person = None   # who is signed in (a function giving their name); "person" entries are written with it
         self.path.parent.mkdir(parents=True, exist_ok=True)
         self._lock = threading.Lock()
 
@@ -27,6 +28,8 @@ class Record:
         return json.loads(last)["hash"] if last else "0" * 64
 
     def add(self, action: str, who: str = "system", **details) -> dict:
+        if who == "person" and self.person is not None:
+            who = self.person() or who
         with self._lock:
             prev = self._last_hash()
             entry = {"at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), "action": action, "who": who,

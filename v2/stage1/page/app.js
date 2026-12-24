@@ -78,10 +78,10 @@ function drawSteps() {
     { n: 3, title: "Research", done: c.researched > 0,
       what: c.events ? `${c.researched} of ${plural(c.events, "event")} researched.` : "Find events first.",
       button: ["Choose an event", () => T.pick("events")], off: !c.events, always: true },
-    { n: 4, title: "Send to Stage 2", done: !!sent,
+    { n: 4, title: "Send to Stages 2 and 3", done: !!sent,
       what: sent ? `${plural(sent.events, "event")} sent ${short(sent.at)}${next === 4 ? "; research has changed since" : ""}.`
         : c.events ? "Not sent yet." : "Find events first.",
-      button: ["Send to Stage 2", sendToStage2], off: !c.events },
+      button: ["Send on", sendToStage2], off: !c.events },
   ];
   fill(stepsEl, steps.map(x => {
     const running = j && j.step === x.n;
@@ -96,7 +96,7 @@ function drawSteps() {
 }
 
 async function sendToStage2() {
-  try { const r = await api("/api/handover", {}); say(jobEl, `Sent ${plural(r.events, "event")} to Stage 2.`); }
+  try { const r = await api("/api/handover", {}); say(jobEl, `Sent ${plural(r.events, "event")} to Stage 2 (Social media) and Stage 3 (Review and writing).`); }
   catch (e) { say(jobEl, e.message, true); }
   await fresh();
 }

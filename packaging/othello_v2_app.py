@@ -8,7 +8,7 @@ import multiprocessing
 import os
 import sys
 
-STAGES = ("v2.stage1.helper", "v2.stage2.helper")
+STAGES = ("v2.stage1.helper", "v2.stage2.helper", "v2.stage3.helper")
 
 if __name__ == "__main__":
     multiprocessing.freeze_support()

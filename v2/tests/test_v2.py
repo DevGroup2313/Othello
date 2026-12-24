@@ -196,6 +196,20 @@ class FakeProvider:
                                "only_one": []})
         elif system.startswith("You plan web searches"):
             text = json.dumps({"queries": ["harbour storm flood homes"]})
+        elif system.startswith("You write a fact sheet"):
+            text = json.dumps({"headline": "Harbour storm: what is known", "summary": {"text": "A storm flooded the harbour district", "sources": [1, 2]},
+                               "facts": [{"text": "Two shelters opened for families", "sources": [1]},
+                                         {"text": "A made-up fact with no real source", "sources": [9]}],
+                               "differences": [{"topic": "Homes damaged", "accounts": [{"says": "Gazette and Courier say 300 homes", "sources": [2]},
+                                                                                       {"says": "Herald says 3,000 homes", "sources": [2]}]}],
+                               "on_social_media": [{"text": "A resident posted that their whole street flooded", "sources": [3]}],
+                               "open_questions": ["How many homes were damaged?"]})
+        elif system.startswith("You are a careful copy editor"):
+            text = json.dumps({"suggestions": [
+                {"original": "opened for familes", "replacement": "opened for families", "kind": "spelling", "why": "spelling"},
+                {"original": "said 300", "replacement": "said three hundred", "kind": "clarity", "why": "words"},       # a figure: left out
+                {"original": "[2]", "replacement": "", "kind": "punctuation", "why": "tidy"},                            # a citation: left out
+                {"original": "words that are not there", "replacement": "x", "kind": "grammar", "why": "?"}]})        # not in the text
         elif system.startswith("You read one social media post"):
             text = json.dumps({"stance": "questions", "perspective": "says they were there", "sentiment": "negative",
                                "firsthand": True, "claims": ["far more homes"], "links_to_news": [{"claim": 1, "relation": "contradicts"}],
@@ -279,6 +293,18 @@ def test_the_whole_path_through_sandboxed_helpers_and_clavis(tmp_path, monkeypat
         assert call(s1, "/api/state", token=t1, origin="http://evil.example")[0] == 403
         assert call(s1, "/api/state", token=t2)[0] == 403              # one stage's key does not open another
 
+        # sign-in: until someone signs in, each stage refuses a person's actions; the first account is the admin
+        assert call(s1, "/api/state", token=t1)[0] == 401
+        shell, ts = {"url": f"http://127.0.0.1:{host.shell.port}/"}, host.shell.token
+        assert call(shell, "/api/config", token=ts)[0] == 401
+        assert call(shell, "/api/accounts", token=ts)[0] == 401          # not even the list of user names
+        assert call(shell, "/api/account", token=ts)[1]["first"] is True
+        code, me = call(shell, "/api/account/first", {"username": "sam", "name": "Sam Writer", "password": "correct horse"}, token=ts)
+        assert code == 200 and me["user"]["role"] == "admin", me
+        assert call(shell, "/api/account/first", {"username": "x", "name": "x", "password": "12345678"}, token=ts)[0] == 403
+        assert call(s1, "/api/me", token=t1)[1]["user"]["name"] == "Sam Writer (sam)"
+        assert "correct horse" not in (tmp_path / "othello" / "host" / "accounts.json").read_text()   # only a hash is kept
+
         code, state = call(s1, "/api/state", token=t1)
         assert code == 200 and state["clavis"]["ok"], state
         for o, srv in zip(OUTLETS, sites):
@@ -356,13 +382,96 @@ def test_the_whole_path_through_sandboxed_helpers_and_clavis(tmp_path, monkeypat
         assert last["status"] == "done", last
         b = call(s2, "/api/events", token=t2)[1]["events"][0]["brief"]
         assert [p["author"] for p in b["posts"]] == ["@harbourwatch", "@quaywatch"] and b["notable_posts"][0]["post"] == 1
-        assert b["posts"][0]["saved_by"] == "a person, in Clavis" and b["posts"][1]["saved_by"] == "a person, by hand"
+        assert b["posts"][0]["saved_by"] == "Sam Writer (sam), in the research window" and b["posts"][1]["saved_by"] == "Sam Writer (sam), by hand"
+        assert cap["platform"] == "x"     # X's own research window: each platform has its own
         reading = call(s2, "/api/events", token=t2)[1]["events"][0]["captures"][0]["reading"]
         assert reading["links_to_news"][0]["relation"] == "contradicts"
 
+        # Stage 3 receives both hand-overs, read-only
+        assert call(s2, "/api/handover", {}, token=t2)[1]["events"] == 1
+        s3, t3 = {"url": host.stage_info["stage3"]["url"]}, host.stage_info["stage3"]["token"]
+        assert host.stage_info["stage3"]["allow"] == [f"127.0.0.1:{host.gw.port}"]        # Stage 3 reaches the model gateway only
+        for name in ("stage1.json", "stage2.json"):
+            f = tmp_path / "othello" / "stage3" / "inbox" / name
+            for _ in range(40):
+                if f.exists():
+                    break
+                time.sleep(0.25)
+            assert f.exists() and f.stat().st_mode & 0o777 == 0o444, name
+        l3 = call(s3, "/api/events", token=t3)[1]["events"]
+        assert l3[0]["id"] == ev["id"] and l3[0]["posts"] == 2 and l3[0]["claims"] > 0 and l3[0]["outlet_count"] == 3
+        eid = ev["id"]
+        # step 1: your thoughts, typed or spoken with Handy
+        call(s3, "/api/notes", {"event_id": eid, "notes": "Why do the figures for damaged homes differ? What do residents say?",
+                                "input": "dictated"}, token=t3)
+        w = call(s3, f"/api/event?event_id={eid}", token=t3)[1]
+        assert w["piece"]["notes_input"] == "dictated"
+        assert {"agreed", "conflict", "claim", "post", "article"} <= {o["kind"] for o in w["options"]}
+        agreed = next(o for o in w["options"] if o["kind"] == "agreed")
+        conflict = next(o for o in w["options"] if o["kind"] == "conflict")
+        post = next(o for o in w["options"] if o["kind"] == "post" and o["detail"]["author"] == "@quaywatch")
+        assert agreed["label_suggested"] == "two_plus_independent" and len(agreed["refs"]) == 3    # three owners, three articles
+        assert conflict["label_suggested"] == "conflicting" and conflict["matches_notes"]
+        assert post["label_suggested"] == "social_unconfirmed" and post["detail"]["url"].startswith("https://x.com/quaywatch")
+        assert w["refs"]["p:" + post["detail"]["url"]]["retrieved"]                              # when it was saved, for its reference
+        # step 2: sources, numbered in the order chosen
+        assert [call(s3, "/api/sources/add", {"event_id": eid, "key": o["key"]}, token=t3)[1]["n"] for o in (agreed, conflict, post)] == [1, 2, 3]
+        # step 3: what to make, and who writes it
+        assert call(s3, "/api/plan", {"event_id": eid, "make": "both"}, token=t3)[0] == 400     # say who writes the story
+        assert call(s3, "/api/plan", {"event_id": eid, "make": "both", "story_writer": "person"}, token=t3)[0] == 200
+        assert call(s3, "/api/draft", {"event_id": eid}, token=t3)[0] == 400                    # you chose to write it yourself
+        call(s3, "/api/factsheet", {"event_id": eid}, token=t3)
+        assert wait_job(s3, t3)["status"] == "done"
+        sheet = call(s3, f"/api/event?event_id={eid}", token=t3)[1]["docs"]["factsheet"]["versions"][0]
+        assert sheet["method"] == "model" and "Two shelters opened for families [1]." in sheet["body"]
+        assert "[9]" not in sheet["body"] and "made-up fact" not in sheet["body"]               # no source, no fact
+        story = ("Storm floods the harbour\n\nTwo shelters  opened for familes [1]. The outlets differ on how many homes were damaged: "
+                 "Gazette and Courier said 300 while Herald reported 3,000 [2]. On social media, @quaywatch [3] posted that the "
+                 "whole street flooded, which is not confirmed.\n")
+        saved = call(s3, "/api/save", {"event_id": eid, "doc": "story", "body": story, "input": "typed"}, token=t3)[1]
+        assert saved["version"]["no"] == 1 and saved["check"]["citations"]["errors"] == []
+        assert saved["check"]["citations"]["warnings"] == [], saved["check"]["citations"]["warnings"]
+        assert any(x["kind"] == "spacing" for x in saved["check"]["suggestions"])               # the quick writing check
+        # step 4: a model checks the writing; a change to a figure or a citation is never offered
+        call(s3, "/api/check/model", {"event_id": eid, "doc": "story"}, token=t3)
+        assert wait_job(s3, t3)["result"] == {"kept": 1, "left_out": 3}
+        chk = call(s3, f"/api/event?event_id={eid}", token=t3)[1]["docs"]["story"]["check"]
+        assert [x["replacement"] for x in chk["suggestions"] if x["by"] == "model"] == ["opened for families"]
+        fixed = story.replace("shelters  opened for familes", "shelters opened for families")
+        assert call(s3, "/api/save", {"event_id": eid, "doc": "story", "body": fixed, "input": "typed",
+                                      "assisted": {"rules": 1, "model": 1}}, token=t3)[1]["version"]["no"] == 2
+        assert call(s3, "/api/checked", {"event_id": eid, "doc": "story"}, token=t3)[0] == 200
+        bad = fixed + "Another fact [7].\n"
+        call(s3, "/api/save", {"event_id": eid, "doc": "factsheet", "body": sheet["body"] + bad, "input": "typed"}, token=t3)
+        code, out = call(s3, "/api/checked", {"event_id": eid, "doc": "factsheet"}, token=t3)
+        assert code == 400 and "[7]" in out["error"]                                            # an unknown source blocks it
+        # step 5: export, with author-and-date citations and a reference list
+        ex = call(s3, "/api/export", {"event_id": eid, "format": "md"}, token=t3)[1]
+        md = ex["content"]
+        assert "DRAFT: not for publication as it stands." in md and "Story: checked by Sam Writer (sam)" in md
+        assert "Fact sheet: not yet checked by a person." in md and "written by a model" in md and "1 spelling" in md
+        assert "Two shelters opened for families (Courier, 2026; Gazette, 2026; Herald, 2026)." in md
+        assert "@quaywatch (n.d.) posted" in md                                                 # named in the sentence
+        assert "## References" in md and "@quaywatch. (n.d.). *Our whole street flooded, far more than 300 homes* [Post]. X. Retrieved" in md
+        assert "Herald. (2026, December 20). *Storm flooding damages homes in harbour district*. http://127.0.0.3:" in md
+        assert (tmp_path / "othello" / "stage3" / "outbox" / "exports" / ex["name"]).read_text() == md
+        html = call(s3, "/api/export", {"event_id": eid, "format": "html"}, token=t3)[1]["content"]
+        assert "<h2>References</h2>" in html and "<script" not in html
+        # a reporter's name can be added: the outlet then becomes the site, as APA has it
+        herald = next(k for k, r in w["refs"].items() if r.get("outlet") == "127.0.0.3")
+        call(s3, "/api/refs/edit", {"event_id": eid, "ref": herald, "author": "Doe, J.", "date": ""}, token=t3)
+        txt = call(s3, "/api/export", {"event_id": eid, "format": "txt"}, token=t3)[1]["content"]
+        assert "Doe, J. (2026, December 20). Storm flooding damages homes in harbour district. Herald. http://127.0.0.3" in txt
+        assert "Herald, 2026" not in txt and "(Courier, 2026; Doe, 2026; Gazette, 2026)" in txt
+        who3 = {e["who"] for e in call(s3, "/api/record", token=t3)[1]["entries"]}
+        assert "Sam Writer (sam)" in who3 and "person" not in who3
+        # signing out: the stages refuse a person's actions again
+        call(shell, "/api/account/signout", {}, token=ts)
+        assert call(s3, "/api/events", token=t3)[0] == 401
+
         # every model call went through the host, which records which stage asked
         entries = host.record.entries()
-        assert {e["who"] for e in entries if e["action"] == "model_call"} == {"stage1", "stage2"}
+        assert {e["who"] for e in entries if e["action"] == "model_call"} == {"stage1", "stage2", "stage3"}
         assert host.record.verify()["ok"]
     finally:
         host.stop()
