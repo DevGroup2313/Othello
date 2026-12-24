@@ -25,7 +25,7 @@ sys.path.insert(0, str(ROOT / "packaging"))
 sys.path.insert(0, str(ROOT))
 
 
-from build_app import (BUILD, NAMES, check_window, notices, place_windows_config, run, test_model,  # noqa: E402
+from build_app import (BUILD, NAMES, check_window, make_dmg, notices, place_windows_config, run, test_model,  # noqa: E402
                        windows_window_checks)
 
 NAME = "Othello v2"
@@ -111,7 +111,7 @@ def package_mac(platform: str) -> Path:
     run(["ditto", app_dir(platform), staging / f"{NAME}.app"])
     (staging / "Applications").symlink_to("/Applications")
     dmg = OUT / f"Othello-v2-{label()}-{NAMES[platform]}.dmg"
-    run(["hdiutil", "create", "-volname", NAME, "-srcfolder", staging, "-ov", "-format", "UDZO", dmg])
+    make_dmg(NAME, staging, dmg)
     return dmg
 
 

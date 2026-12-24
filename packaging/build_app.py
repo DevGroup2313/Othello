@@ -42,6 +42,29 @@ def run(cmd: list[str], **kw) -> subprocess.CompletedProcess:
     return subprocess.run([str(c) for c in cmd], check=True, **kw)
 
 
+def make_dmg(volume: str, staging: Path, dmg: Path, attempts: int = 5) -> None:
+    """Make the disk image, trying again if macOS says "Resource busy".
+
+    On GitHub's Mac machines hdiutil sometimes fails with "create failed - Resource busy" although the app is
+    finished (seen on 24 December 2026, after the app had passed its self-test). The cause is not known for
+    certain, so the step is simply tried again after a pause; any other failure still stops the build.
+    """
+    import time
+    cmd = ["hdiutil", "create", "-volname", volume, "-srcfolder", staging, "-ov", "-format", "UDZO", dmg]
+    for attempt in range(1, attempts + 1):
+        print("+", " ".join(str(c) for c in cmd), flush=True)
+        done = subprocess.run([str(c) for c in cmd], capture_output=True, text=True)
+        print(done.stdout, end="", flush=True)
+        print(done.stderr, end="", file=sys.stderr, flush=True)
+        if done.returncode == 0:
+            return
+        if "Resource busy" not in done.stderr or attempt == attempts:
+            raise subprocess.CalledProcessError(done.returncode, cmd, done.stdout, done.stderr)
+        print(f"hdiutil said the disk was busy (attempt {attempt} of {attempts}); trying again in {attempt * 15} s",
+              flush=True)
+        time.sleep(attempt * 15)
+
+
 def notices(path: Path) -> None:
     """The licence of every package inside the app, read from the packages themselves."""
     lines = ["Othello carries the following software. Each keeps its own licence.", "",
@@ -201,7 +224,7 @@ def package_mac(version: str, platform: str) -> Path:
     run(["ditto", DIST / "Othello.app", staging / "Othello.app"])
     (staging / "Applications").symlink_to("/Applications")
     dmg = OUT / f"Othello-{version}-{NAMES[platform]}.dmg"
-    run(["hdiutil", "create", "-volname", "Othello", "-srcfolder", staging, "-ov", "-format", "UDZO", dmg])
+    make_dmg("Othello", staging, dmg)
     return dmg
 
 
