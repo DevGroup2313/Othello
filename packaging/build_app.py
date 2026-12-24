@@ -152,9 +152,9 @@ def as_downloaded(portable: Path, folder: Path) -> Path:
     return folder
 
 
-def check_window(program: Path, label: str, must_load: bool = True) -> dict:
-    """Run the app's --check-window: load the window library, then open a small window. The library must load;
-    whether a window opens on a build machine is reported (they may have no screen to draw on)."""
+def check_window(program: Path, label: str, must_work: bool = True) -> dict:
+    """Run the app's --check-window: load the window library, then open a small window and read its page.
+    GitHub's Windows machines can draw windows (checked on 24 December 2026), so both must work."""
     report = BUILD / f"selftest-window-{label}.json"
     report.unlink(missing_ok=True)
     cmd = [program, "--check-window", "--report", report]
@@ -165,10 +165,10 @@ def check_window(program: Path, label: str, must_load: bool = True) -> dict:
         pass
     data = json.loads(report.read_text(encoding="utf-8")) if report.exists() else {"ok": False, "error": "no report written"}
     print(f"window check, {label}:", json.dumps(data, indent=2), flush=True)
-    if must_load and not data.get("library_loads"):
+    if must_work and not data.get("library_loads"):
         raise SystemExit(f"the window library did not load in the {label} app: {data.get('error')}")
-    if not data.get("window_opens"):
-        print(f"NOTE: no window opened in the {label} app: {data.get('window_error') or data.get('error')}", flush=True)
+    if must_work and not data.get("window_opens"):
+        raise SystemExit(f"no window opened in the {label} app: {data.get('window_error') or data.get('error')}")
     return data
 
 
@@ -181,10 +181,14 @@ def windows_window_checks(program: Path, portable: Path, label: str) -> None:
     config = copy.with_name(copy.name + ".config")
     aside = config.with_name(config.name + ".aside")
     config.rename(aside)
-    without = check_window(copy, f"{label}-downloaded-without-settings", must_load=False)
+    without = check_window(copy, f"{label}-downloaded-without-settings", must_work=False)
     aside.rename(config)
-    print("without the settings file, the marked copy's window library", "LOADS" if without.get("library_loads") else
-          f"DOES NOT LOAD ({without.get('error')})", flush=True)
+    if without.get("library_loads"):   # then the mark no longer stops it here, and the check below proves less
+        print("WARNING: without the settings file the marked copy's window library loaded anyway, so this machine "
+              "no longer shows the problem 0.2.0 had", flush=True)
+    else:
+        print(f"as expected, without the settings file the marked copy's window library does not load "
+              f"({without.get('error')})", flush=True)
     check_window(copy, f"{label}-downloaded")
     shutil.rmtree(folder, ignore_errors=True)
 

@@ -51,6 +51,12 @@ On a Mac, choose Apple menu, About This Mac: "Chip: Apple M…" means an Apple c
 
 * **Mac:** open the .dmg and drag Othello into Applications. Open it. When macOS says it cannot check the app, open System Settings, Privacy & Security, scroll down and click Open Anyway, then confirm.
 * **Windows:** run the installer. If SmartScreen says "Windows protected your PC", click More info, then Run anyway. It installs for your user only, needs no administrator password, and adds Othello to the Start menu (and, if you leave the box ticked, the desktop). Remove it in Settings, Apps. The window uses Microsoft Edge WebView2, which comes with Windows 11 and updated Windows 10.
+* **Windows, portable .zip:** extract it and open `Othello.exe` inside. Windows marks files taken out of a downloaded
+  .zip as coming from the internet, and the .NET Framework, which draws the window, refuses to load such files unless
+  the program's settings file allows it. 0.2.0 had no such file, so its portable copy failed with "Failed to resolve
+  Python.Runtime.Loader.Initialize". For 0.2.0: right-click the .zip, choose Properties, tick Unblock, press OK, and
+  extract it again; or use the installer. Builds from 24 December 2026 on carry the file (`Othello.exe.config`), and
+  if the window still cannot open, Othello says why and opens in the web browser instead.
 
 **First start.** Othello opens in its own window. Create the first account; it becomes the admin. The Pipeline page then offers to download the AI models once (see the next section). Your data stays in the `OthelloData` folder in your home folder, so updating or removing the app never touches it. To update, install a newer version over the old one.
 

@@ -1,4 +1,4 @@
-Test build of **Othello v2**, with Clavis built in. It has Stage 1 (news outlets) and Stage 2 (social media) only.
+Test build of **Othello v2**, with Clavis built in. It has Stage 1 (news outlets), Stage 2 (social media) and Stage 3 (review and writing).
 Its results must be checked by a person before any use. It is a separate program from Othello (v1): both can be
 installed, and neither touches the other's data.
 
@@ -16,6 +16,11 @@ On a Mac, choose Apple menu, About This Mac: "Chip: Apple M…" means an Apple c
 
 * Mac: open the .dmg, drag Othello v2 into Applications, then open it. When macOS says it cannot check the app, open System Settings, Privacy & Security, scroll down and click Open Anyway, then confirm.
 * Windows: run the installer. If SmartScreen says "Windows protected your PC", click More info, then Run anyway. It installs for your user only and needs no administrator password.
+* Windows, portable .zip: extract it, then open `Othello v2.exe` inside. Builds from 24 December 2026 on carry a settings
+  file beside the program, so they open even though Windows marks files taken out of a downloaded .zip as coming
+  from the internet. An earlier portable copy (v2.0.0-test.1) can fail with "Failed to resolve
+  Python.Runtime.Loader.Initialize": right-click the .zip, choose Properties, tick Unblock, press OK, and extract it
+  again; or use the installer.
 
 **First start.**
 

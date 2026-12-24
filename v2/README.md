@@ -329,7 +329,7 @@ with an Apple chip, an Intel Mac and Windows, whenever this branch changes, and 
   source by the recipe, so none is left out.
 * **Each stage is still its own program.** A packaged app has no Python to run `python -m v2.stage1.helper`, so the
   app's own program runs one stage when started with `--stage v2.stage1.helper`
-  (`packaging/othello_v2_app.py`); only Othello's two stages can be started this way.
+  (`packaging/othello_v2_app.py`); only Othello's three stages can be started this way.
 * **The built-in engine** (llama.cpp's llama-server, the same pinned build as v1) is put inside the app after
   PyInstaller. AI models are not inside the app: Settings downloads them once, and models already downloaded by
   Othello v1 are used as they are.
@@ -337,6 +337,15 @@ with an Apple chip, an Intel Mac and Windows, whenever this branch changes, and 
   started in their own processes by the app's own program, the built-in Clavis (its service and its GDELT file
   reader) and the engine answering a question with a tiny model. On Windows the installed copy is tested too. The
   reports are published beside the downloads.
+* **On Windows the build also checks the window** (`--check-window`): it loads the window library (pywebview,
+  pythonnet and the .NET Framework, Windows Forms and Edge WebView2), then opens a small window and reads text from
+  its page. It does this for the built folder, for a copy taken out of the portable .zip and marked the way Windows
+  marks a download, and for the installed copy. Windows refuses to load .NET files marked as coming from the
+  internet, so the app carries `Othello v2.exe.config` beside its program, with Microsoft's `loadFromRemoteSources`
+  setting. The marked copy is also tried once without that file, to show that the mark is what stops it. On
+  24 December 2026, without the file it failed with "Failed to resolve Python.Runtime.Loader.Initialize" (the error
+  Othello 0.2.0's portable copy gave); with it, the window opened. If the window cannot open on someone's computer,
+  Othello says why in a plain Windows message and opens in the web browser instead.
 * It is a separate program from v1 (its own name, installer id and Mac bundle id), so installing one never replaces
   the other.
 
