@@ -221,7 +221,7 @@ def main() -> None:
     else:
         made = [Path(shutil.make_archive(str(OUT / f"Othello-v2-{label()}-linux"), "gztar", DIST, NAME))]
     sums = OUT / f"SHA256SUMS-v2-{NAMES[args.platform]}.txt"
-    sums.write_text("".join(f"{hashlib.sha256(p.read_bytes()).hexdigest()}  {p.name}\n" for p in made))
+    sums.write_text("".join(f"{hashlib.sha256(p.read_bytes()).hexdigest()}  {p.name}\n" for p in made), newline="\n")
     for path in made:
         print(f"made {path.name}: {path.stat().st_size / 1024 ** 2:.1f} MB")
 
