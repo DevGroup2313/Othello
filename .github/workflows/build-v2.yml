@@ -86,6 +86,14 @@ jobs:
         if: always()
         shell: bash
         run: cat build/selftest-v2-*.json 2>/dev/null || echo "no self-test report"
+      - name: Pictures of the Clavis tab, for a person to look at
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        with:
+          name: pictures-${{ matrix.platform }}
+          path: build/clavis-tab-*
+          retention-days: 14
+          if-no-files-found: warn
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
         with:
           name: othello-v2-${{ matrix.platform }}
@@ -102,6 +110,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
         with:
+          pattern: othello-v2-*          # the apps only, never the pictures of the check
           path: downloads
           merge-multiple: true
       - name: Publish

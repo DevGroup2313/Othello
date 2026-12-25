@@ -40,7 +40,7 @@ async function draw() {
     W = chosen ? await api("/api/event?event_id=" + chosen) : null;
     stepsSig = null;
     drawSteps();
-    if (tab === "record") return await record();
+    if (tab === "record") { await record(); return tab === "record" ? undefined : draw(); }
     W ? workspace() : list();
   } catch (e) { fill(view, h("div", { class: "status bad" }, e.message)); }
 }
@@ -74,6 +74,7 @@ async function poll() {
   const sent = [S.inbox.stage1.made_at, S.inbox.stage2.made_at].join(), arrived = sentAt !== undefined && sent !== sentAt && !chosen;
   sentAt = sent;
   if ((changed || arrived) && tab) draw(); else drawSteps();
+  clearTimeout(timer);
   timer = setTimeout(poll, j ? 1000 : 5000);
 }
 

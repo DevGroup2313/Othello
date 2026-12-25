@@ -83,3 +83,17 @@ console.log(JSON.stringify(out));
     assert len(out["asked"]) == 10 and all(m == {"othello": "open-link", "url": "https://paper.example/a?x=1"} for m in out["asked"])
     for part in ("Attack", "Original: ", "Ataque", "Spanish", "Spain", "machine translation"):
         assert part in out["words"]
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="Node is not on this computer")
+def test_the_tab_chosen_last_is_the_one_shown():
+    """A slow tab that was asked for first must not cover the one a person chose after it."""
+    src = (V2 / "stage1" / "page" / "app.js").read_text(encoding="utf-8")
+    draw = src[src.index("async function draw()"):src.index("// start a piece of background work")]
+    script = ("let tab = 'sources', shown = null; const view = {}, h = () => 0, fill = () => { throw Error('unexpected'); };\n"
+              "const wait = ms => new Promise(r => setTimeout(r, ms));\n"
+              "const sources = async () => { await wait(60); shown = 'sources'; }, events = async () => { await wait(5); shown = 'events'; };\n"
+              "const outlets = 0, headlines = 0, record = 0;\n" + draw +
+              "\n(async () => { const a = draw(); tab = 'events'; await Promise.all([a, draw()]); console.log(shown); })();")
+    r = subprocess.run(["node", "-e", script], capture_output=True, text=True, timeout=30)
+    assert r.stdout.strip() == "events", r.stderr[-800:]

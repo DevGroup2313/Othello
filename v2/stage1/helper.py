@@ -203,7 +203,7 @@ def build(argv=None):
             if o and typed != (o["country"] or ""):
                 known = countries.of(o["domain"])
                 db.run("UPDATE outlets SET country = ?, country_from = ? WHERE id = ?",
-                       (typed or known, app.session.name() if typed else countries.SOURCE if known else None, int(body["id"])))
+                       (typed or known, app.session.name() if typed else countries.source(o["domain"]) if known else None, int(body["id"])))
         record.add("outlet_updated", "person", id=body["id"])
 
     @app.route("GET", "/api/outlets")

@@ -158,7 +158,8 @@ Only headlines are translated. Nothing else is, for now.
   Settings, "Models on this computer" (3.0 GB). It runs as its own program, only while there are new headlines, and never
   together with the writing model. Until it is downloaded, headlines keep their language and wait.
 * **Country.** It comes from the outlet, never from the language: `v2/stage1/countries.json` holds what Wikidata (CC0)
-  records for each outlet's site. `packaging/make_countries.py` renews it. An outlet that is not listed is "country unknown" until a person
+  records for each outlet's site (about 40,700 sites; five more are written by hand). In one quarter hour of English world news on
+  25 December 2026, 68 of 170 sites were in it. `packaging/make_countries.py` renews it. An outlet that is not listed is "country unknown" until a person
   types it under Outlet profiles.
 * **Mistakes.** Translations are marked "machine translation". A figure that differs from the original is pointed out, and a person can correct any
   translation; theirs is then kept.
@@ -367,7 +368,8 @@ with an Apple chip, an Intel Mac and Windows, whenever this branch changes, and 
 
 * **Clavis Othello is a second program in the same download.** It shares Othello's libraries, so little is packed twice. On Windows it has its
   own entry in the Start menu. On a Mac the download also holds `Clavis Othello.app`, for opening it alone. Its files go in at
-  `clavis-othello/`, with its copyright notice, and the build opens its window once to check it.
+  `clavis-othello/`, with its copyright notice, and the build opens its window once to check it. The build also uses the Clavis tab in
+  Othello's real window on Windows and on both kinds of Mac (`v2/tab_check.py`).
 * **Each stage is still its own program.** A packaged app has no Python to run `python -m v2.stage1.helper`, so the
   app's own program runs one stage when started with `--stage v2.stage1.helper`
   (`packaging/othello_v2_app.py`); only Othello's three stages and its headline translator can be started this way.
@@ -434,7 +436,7 @@ News. GDELT's files of two hours that day held no article from Reuters or AP eit
 python -m pytest v2/tests
 ```
 
-One hundred and two tests run. One test covers the whole path: real helper programs, the real Clavis service, three stand-in news
+One hundred and three tests run. One test covers the whole path: real helper programs, the real Clavis service, three stand-in news
 sites and a stand-in model. It signs in, goes from collection to the Stage 2 brief, then through Stage 3 (thoughts,
 sources, fact sheet, story, checks, export), and checks the keys, the hand-over files, that no article text is
 stored and that each record names the person. `v2/tests/test_stage3.py` checks the citations, the reference list,

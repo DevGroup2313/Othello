@@ -99,6 +99,11 @@ def main(work: Path) -> int:
     return 0
 
 
+# well-known outlets whose own site Wikidata did not give with a country on 25 December 2026; written by hand, and said to be
+ADDED = {"foxnews.com": "United States", "bbci.co.uk": "United Kingdom", "skynews.com": "United Kingdom",
+         "channelnewsasia.com": "Singapore", "rediff.com": "India"}
+
+
 def make(rows: list[list[str]]) -> None:
     same = {"People's Republic of China": "China", "mainland China": "China", "United States of America": "United States", "Czechia": "Czech Republic",
             "Kingdom of the Netherlands": "Netherlands", "Kingdom of Denmark": "Denmark", "Republic of Ireland": "Ireland", "State of Palestine": "Palestine",
@@ -114,6 +119,9 @@ def make(rows: list[list[str]]) -> None:
     found: dict[str, dict[str, int]] = {}
     for sites, now, first in outlets.values():
         names = sorted(now or first)
+        for place in ("Hong Kong", "Macau"):                    # recorded under China, and also as coming from there: the nearer is shown
+            if names == ["China"] and (place in first or any(s.endswith({"Hong Kong": ".hk", "Macau": ".mo"}[place]) for s in sites)):
+                names = [place]
         if not names or len(names) > 3:
             continue
         for s in sites:
@@ -128,6 +136,7 @@ def make(rows: list[list[str]]) -> None:
             continue
         out.setdefault(best[0][0], []).append(s)
     data = {"from": "Wikidata, https://www.wikidata.org/ (CC0), through QLever, read on " + time.strftime("%Y-%m-%d"),
+            "added by hand": ADDED,
             "countries": {k: sorted(v) for k, v in sorted(out.items())}}
     OUT.write_text(json.dumps(data, ensure_ascii=False, indent=0).replace('",\n"', '","') + "\n", encoding="utf-8")
     print("sites", sum(map(len, out.values())), "countries", len(out), "left out as unclear", unclear, "bytes", OUT.stat().st_size, flush=True)

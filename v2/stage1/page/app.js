@@ -6,8 +6,10 @@ const T = tabs(document.getElementById("tabs"), [["sources", "Sources"], ["event
   ["headlines", "Headlines"], ["record", "Record"]], id => { tab = id; draw(); });
 
 async function draw() {
-  try { await ({ sources, events, outlets, headlines, record }[tab])(); }
+  const asked = tab;
+  try { await ({ sources, events, outlets, headlines, record }[asked])(); }
   catch (e) { fill(view, h("div", { class: "status bad" }, e.message)); }
+  if (tab !== asked) return draw();    // another tab was chosen while this one was being drawn: that one is shown
 }
 
 // start a piece of background work; the page follows it until it ends
@@ -41,6 +43,7 @@ async function poll() {
   const changed = seenJob !== undefined && key !== seenJob;
   seenJob = key;
   if (changed && tab) draw();
+  clearTimeout(timer);
   timer = setTimeout(poll, j ? 1000 : 5000);
 }
 

@@ -25,7 +25,7 @@ async function draw() {
     D = await api("/api/events");
     if (chosen && !current()) chosen = null;
     drawSteps();
-    if (tab === "record") return await record();
+    if (tab === "record") { await record(); return tab === "record" ? undefined : draw(); }
     const e = current();
     e ? workspace(e) : list();
   } catch (e) { fill(view, h("div", { class: "status bad" }, e.message)); }
@@ -56,6 +56,7 @@ async function poll() {
   const sent = S.inbox.made_at || null, arrived = sentAt !== undefined && sent !== sentAt && !chosen;
   sentAt = sent;
   if ((changed || arrived) && tab) draw(); else drawSteps();
+  clearTimeout(timer);
   timer = setTimeout(poll, j ? 1000 : 5000);
 }
 

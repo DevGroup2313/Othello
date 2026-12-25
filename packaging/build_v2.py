@@ -110,6 +110,17 @@ def clavis_window(program: Path, name: str) -> None:
         raise SystemExit("Clavis Othello did not open on its own")
 
 
+def clavis_tab(program: Path, name: str) -> None:
+    """Othello's real window: the Clavis tab shows the plugin and a website, takes links and new windows, and Othello
+    goes on when the plugin is ended (v2/tab_check.py)."""
+    report = BUILD / f"clavis-tab-{name}.json"
+    report.unlink(missing_ok=True)
+    result = subprocess.run([str(program), "--check-tab", str(report)], timeout=300)
+    print("the Clavis tab in Othello's window:", report.read_text(encoding="utf-8") if report.exists() else "no report", flush=True)
+    if result.returncode != 0:
+        raise SystemExit("the Clavis tab did not work in the built app")
+
+
 def v2_notices(path: Path) -> None:
     """v1's licence list, with Clavis's notice added."""
     notices(path)
@@ -199,6 +210,8 @@ def main() -> None:
         clavis_window(app_dir(args.platform) / "Clavis Othello.exe", args.platform)
     elif args.platform.startswith("macos"):
         clavis_window(DIST / "Clavis Othello.app" / "Contents" / "MacOS" / "Clavis Othello", args.platform)
+    if not args.platform.startswith("linux"):
+        clavis_tab(app_program(args.platform), args.platform)
     if args.skip_package:
         return
     if args.platform.startswith("macos"):

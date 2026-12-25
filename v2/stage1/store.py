@@ -61,7 +61,7 @@ class Store:
             for oid, domain in c.execute("SELECT id, domain FROM outlets WHERE country_from IS NULL").fetchall():
                 where = countries.of(domain)
                 if where:
-                    c.execute("UPDATE outlets SET country = ?, country_from = ? WHERE id = ?", (where, countries.SOURCE, oid))
+                    c.execute("UPDATE outlets SET country = ?, country_from = ? WHERE id = ?", (where, countries.source(domain), oid))
             have = {r[1] for r in c.execute("PRAGMA table_info(sources)")}
             for col in ("feed_url", "feed_how"):     # a database made before v2.0.0-test.3 gains the feed Othello found
                 if col not in have:
@@ -101,7 +101,7 @@ class Store:
             return row["id"]
         where = countries.of(domain)
         return self.run("INSERT INTO outlets (domain, name, country, country_from) VALUES (?, ?, ?, ?)",
-                        (domain, name, where, countries.SOURCE if where else None))
+                        (domain, name, where, countries.source(domain) if where else None))
 
     def dress(self, rows: list[dict], text: str = "headline", site: str = "outlet") -> list[dict]:
         """Adds what a reader needs beside every source: the headline's language, its English if it has one, and the
@@ -115,7 +115,7 @@ class Store:
         for r in rows:
             h = said.get(r.get(text)) or {}
             domain = str(r.get(site) or "").lower().removeprefix("www.")
-            o = places.get(domain) or {"country": countries.of(domain), "country_from": countries.SOURCE}
+            o = places.get(domain) or {"country": countries.of(domain), "country_from": countries.source(domain)}
             r.update(headline_en=h.get("en"), headline_language=h.get("language"), headline_code=h.get("code"),
                      language_from=h.get("language_from"), translated_by=h.get("en_by"), translation_note=h.get("note"),
                      country=o["country"], country_from=o["country_from"] if o["country"] else None)

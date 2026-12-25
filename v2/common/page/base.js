@@ -104,7 +104,7 @@ function headline(a, title, onCorrect) {
   return h("div", { class: "headline" }, link(a.url, en || text || a.url),
     en ? h("div", { class: "small original" }, "Original: ", h("span", { lang: a.headline_code || null, dir: "auto" }, text)) : null,
     h("div", { class: "small soft whence" }, h("span", { title: a.language_from ? "Language: " + a.language_from : null }, a.headline_language || "language not checked yet"),
-      " · ", h("span", { title: a.country_from ? "Country: " + (a.country_from === "Wikidata" ? "as Wikidata records it" : "entered by " + a.country_from) : "No country is known for this outlet. It can be added under Outlets." },
+      " · ", h("span", { title: a.country_from ? "Country: " + (a.country_from === "Wikidata" ? "as Wikidata records it" : /^Othello's/.test(a.country_from) ? "from " + a.country_from : "entered by " + a.country_from) : "No country is known for this outlet. It can be added under Outlets." },
         a.country || "country unknown"),
       by ? [" · ", h("span", { title: a.translated_by === "MADLAD-400 3B" ? "Translated on this computer by MADLAD-400 3B. It can be wrong: check the original." : null }, by)]
         : other ? [" · ", a.translation_note ? "no translation" : "not translated yet"] : null,

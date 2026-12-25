@@ -997,11 +997,15 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--selftest", action="store_true", help="check the app without opening a window")
     parser.add_argument("--engine-chat", nargs="+", help="selftest: a small chat model (and its projector) to run")
     parser.add_argument("--check-window", action="store_true", help="check that Othello's own window can open, then stop")
+    parser.add_argument("--check-tab", metavar="REPORT", help="use the Clavis tab once in Othello's own window, write a report, then stop")
     parser.add_argument("--report", help="selftest and check-window: also write the report to this file")
     args = parser.parse_args(argv)
     if args.check_window:
         from othello.window_check import check_window
         return check_window(args.report)
+    if args.check_tab:
+        from v2.tab_check import check_tab
+        return check_tab(args.check_tab)
     if args.selftest:
         from v2.selftest import selftest
         return selftest(args.engine_chat, args.report)
