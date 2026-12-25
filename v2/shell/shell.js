@@ -9,6 +9,7 @@ function show(id) {
   for (const [k, b] of Object.entries(navButtons)) b.classList.toggle("on", k === id);
   for (const [k, f] of Object.entries(frames)) f.classList.toggle("hidden", k !== id);
   for (const v of document.querySelectorAll(".view")) v.classList.toggle("hidden", v.id !== id);
+  ClavisTab.shown(id === "clavis");
   if (id === "settings") drawSettings();
   if (id === "record") drawRecord();
   try { localStorage.setItem("shell:view", id); } catch (e) { /* ignore */ }
@@ -24,7 +25,7 @@ async function boot() {
   document.getElementById("signin").classList.add("hidden");
   for (const id of ["nav", "main"]) document.getElementById(id).classList.remove("hidden");
   fill(document.getElementById("who"), h("div", {}, `Signed in as ${ME.name} (${ME.role})`),
-    h("button", { onclick: async () => { try { await api("/api/account/signout", {}); } catch (e) { /* ignore */ } location.reload(); } }, "Sign out"));
+    h("button", { onclick: async () => { await ClavisTab.hide(); try { await api("/api/account/signout", {}); } catch (e) { /* ignore */ } location.reload(); } }, "Sign out"));
   const cfg = await api("/api/config");
   const nav = document.getElementById("stages");
   for (const st of cfg.stages) {
@@ -32,12 +33,13 @@ async function boot() {
     navButtons[st.id] = b; nav.appendChild(b);
     if (st.url) {
       const f = h("iframe", { src: st.url, title: st.name, class: "hidden",
-        sandbox: "allow-scripts allow-forms allow-same-origin allow-popups allow-popups-to-escape-sandbox allow-downloads" });
+        sandbox: "allow-scripts allow-forms allow-same-origin allow-downloads" });
       frames[st.id] = f; document.getElementById("frames").appendChild(f);
     }
   }
   for (const b of document.querySelectorAll("#nav [data-view]")) { navButtons[b.dataset.view] = b; b.onclick = () => show(b.dataset.view); }
   drawHandovers(cfg.handovers);
+  ClavisTab.start();
   let start = cfg.stages[0].id;
   try { start = localStorage.getItem("shell:view") || start; } catch (e) { /* ignore */ }
   show(navButtons[start] ? start : cfg.stages[0].id);
@@ -280,7 +282,9 @@ function stageTab(box, s, admin, sid) {
 function computerTab(box, s, admin) {
   const engine = h("div", { class: "panel" }, h("h3", {}, "Built-in AI (on this computer)"), h("div", { class: "soft small" }, "Loading…"));
   const own = h("div", { class: "panel own-files" }, h("h3", {}, "Your own model files"), h("div", { class: "soft small" }, "Loading…"));
-  fill(box, engine, own);
+  const words = h("div", { class: "panel" }, h("h3", {}, "Headlines in other languages"), h("div", { class: "soft small" }, "Loading…"));
+  fill(box, engine, words, own);
+  drawTranslator(words, admin);
   drawEngine(engine, admin);
   drawOwn(own, admin);
 }
@@ -389,7 +393,7 @@ async function drawNews(box, admin = true) {
     h("input", { type: "radio", name: "gdelt", value: v, checked: st.gdelt_choice === v || null,
       onchange: async () => { try { const r = await api("/api/clavis", { gdelt: v }); say(msg, "Saved. " + r.note); } catch (e) { say(msg, e.message, true); } } }), t));
   fill(box, h("h3", {}, "News search (Clavis)"),
-    h("div", { class: "small soft" }, st.built_in ? "Clavis is built in and running." : "Clavis is not running: its files may be missing (git submodule update --init)."),
+    h("div", { class: "small soft" }, st.built_in ? "Clavis Othello is running, as a program of its own." : "Clavis Othello is not running. The Clavis tab says why."),
     h("p", { class: "small" }, "To find other outlets' reports of an event, Clavis keeps GDELT's 15-minute files of the articles it saw: only each article's address, outlet, headline, time, language and the names found in it, for 4 days. On first start it fills the last 12 hours."),
     g ? h("div", { class: "small" }, g.articles ? `Kept now: ${g.articles.toLocaleString()} articles from ${g.outlets.toLocaleString()} outlets in ${g.languages} language${g.languages === 1 ? "" : "s"}, ${when(g.from)} to ${when(g.to)} UTC.` : "Downloading the first files…",
       g.last_problem ? h("div", { class: "status bad" }, "Last problem: " + g.last_problem) : null)
@@ -397,6 +401,21 @@ async function drawNews(box, admin = true) {
     radios, h("div", { class: "small soft" }, "Saved as soon as you choose. It takes effect when Othello next starts."), msg,
     h("div", { class: "small soft" }, "Data: ", link("https://www.gdeltproject.org/", "The GDELT Project"), "."));
   if (!admin) readOnly(box);
+}
+
+// the headline translator: one model, used for headlines only, downloaded when an admin asks for it
+async function drawTranslator(box, admin) {
+  let t; try { t = await api("/api/headlines"); } catch (e) { return fill(box, h("h3", {}, "Headlines in other languages"), h("div", { class: "status bad" }, e.message)); }
+  const d = t.download, gb = n => (n / 1e9).toFixed(1) + " GB";
+  const act = what => async () => { try { await api("/api/headlines", { what }); } catch (e) { alert(e.message); } drawTranslator(box, admin); };
+  fill(box, h("h3", {}, "Headlines in other languages"),
+    h("p", { class: "small" }, "Othello can translate headlines into English on this computer. Only headlines are translated, nothing else, and the original always stays beside the translation. The translator runs only while there are new headlines, and never at the same time as the writing model. It is a machine: check the original before you rely on it."),
+    h("div", { class: "small soft" }, `Model: ${t.model}, by Google, licence ${t.licence}, `, link(t.source, "from Hugging Face"), `. Download: ${gb(t.size)}. While it works it needs about 4 to 6 GB of memory.`),
+    d.running ? h("div", { class: "status" }, `Downloading: ${gb(d.bytes)} of ${gb(t.size)}. `, admin ? h("button", { onclick: act("cancel") }, "Stop") : null) : null,
+    d.error ? h("div", { class: "status bad" }, d.error) : null,
+    d.running ? null : h("div", { class: "row" }, h("span", { class: "chip" + (t.ready ? " ok" : "") }, t.ready ? "ready" : "not downloaded"),
+      !admin ? null : t.ready ? h("button", { onclick: () => { if (confirm("Remove the translator from this computer? Translations already made are kept.")) act("remove")(); } }, "Remove") : h("button", { class: "primary", onclick: act("download") }, d.bytes ? "Go on with the download" : "Download")));
+  if (d.running) setTimeout(() => { if (box.isConnected) drawTranslator(box, admin); }, 1500);
 }
 
 async function drawEngine(box, admin = true) {

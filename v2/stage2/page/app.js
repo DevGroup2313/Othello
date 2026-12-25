@@ -1,7 +1,7 @@
 "use strict";
 // Stage 2's page: a list of Stage 1's events; choosing one opens its workspace, with five steps above.
 const view = document.getElementById("view"), jobEl = document.getElementById("job"), stepsEl = document.getElementById("steps");
-let tab = null, S = null, D = null, timer = null, seenJob, stepsSig = null;
+let tab = null, S = null, D = null, timer = null, seenJob, stepsSig = null, sentAt;
 const wordsFor = {};   // search words a person edited, kept while the page redraws
 let chosen = null;
 try { chosen = Number(localStorage.getItem("event:" + location.port)) || null; } catch (e) { /* private window */ }
@@ -52,7 +52,10 @@ async function poll() {
   }
   const changed = seenJob !== undefined && key !== seenJob;
   seenJob = key;
-  if (changed && tab) draw(); else drawSteps();
+  // events newly sent to this stage appear by themselves in the list; an open event waits, so nothing being written is disturbed
+  const sent = S.inbox.made_at || null, arrived = sentAt !== undefined && sent !== sentAt && !chosen;
+  sentAt = sent;
+  if ((changed || arrived) && tab) draw(); else drawSteps();
   timer = setTimeout(poll, j ? 1000 : 5000);
 }
 
@@ -160,8 +163,8 @@ function list() {
         const n = e.captures.length;
         return h("tr", { onclick: () => choose(e.id) },
           h("td", { class: "fit" }, countBadge(e, true)),
-          h("td", {}, h("strong", {}, e.title),
-            h("div", { class: "small soft" }, (e.outlets || []).map(outletName).join(" · "), e.last_seen ? ` · latest ${short(e.last_seen, true)}` : "")),
+          h("td", {}, h("strong", {}, e.title), titleNote(e),
+            h("div", { class: "small soft" }, (e.outlets || []).map(outletAt).join(" · "), e.last_seen ? ` · latest ${short(e.last_seen, true)}` : "")),
           h("td", { class: "small nowrap" }, n ? plural(n, "post") : "none yet"),
           h("td", { class: "small nowrap" }, e.brief ? "written " + short(e.brief.made_at) : "not yet"),
           h("td", { class: "fit" }, h("button", { onclick: ev => { ev.stopPropagation(); choose(e.id); } }, "Open")));
@@ -182,17 +185,24 @@ function workspace(e) {
   fill(view,
     h("button", { class: "link", onclick: () => choose(null) }, "← All events"),
     h("div", { class: "panel" }, h("div", { class: "event-head" }, countBadge(e),
-      h("div", { class: "grow" }, h("h2", {}, e.title),
-        h("div", {}, (e.outlets || []).map(o => h("span", { class: "chip", title: o.domain }, outletName(o)))),
+      h("div", { class: "grow" }, h("h2", {}, e.title), titleNote(e),
+        h("div", {}, (e.outlets || []).map(o => h("span", { class: "chip", title: o.domain }, outletAt(o)))),
         h("div", { class: "small soft" }, e.first_seen && e.last_seen && e.first_seen !== e.last_seen
           ? `First reported ${short(e.first_seen, true)}, latest ${short(e.last_seen, true)}` : e.first_seen ? `Reported ${short(e.first_seen, true)}` : ""),
-        newsLine(e)))),
+        newsLine(e), reports(e)))),
     clavisNote(),
     h("h2", {}, `Saved posts (${n})`),
     n ? e.captures.map(c => captureRow(c, D.events))
       : h("p", { class: "small soft" }, "None yet. Use step 2 above: Clavis opens the site's own search. Sign in with your own account if you wish, select the words you want to keep, and press Save in Clavis's panel. You choose every post."),
     addByHand(e),
     e.brief ? brief(e.brief, namesFor(e)) : null);
+}
+
+// the reports themselves, each with its English, its original, its language and its country
+function reports(e) {
+  const a = e.articles || [];
+  return a.length ? h("details", { class: "small" }, h("summary", {}, `News reports of this event (${a.length})`),
+    a.map(x => h("div", { class: "version" }, h("span", { class: "chip", title: x.outlet }, x.outlet_name || x.outlet), headline(x)))) : null;
 }
 
 // what Stage 1 found in the news, so posts can be compared with it

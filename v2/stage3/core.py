@@ -60,6 +60,8 @@ DOCS = {"factsheet": "Fact sheet", "story": "Story"}
 MAKES = ("story", "factsheet", "both")
 INPUTS = ("typed", "dictated", "mixed")
 MAX_BODY, MAX_NOTES = 60_000, 20_000
+# what Stage 1 says beside each source: its English, its language and its outlet's country
+SAID = ("headline_en", "headline_language", "headline_code", "language_from", "translated_by", "translation_note", "country", "country_from")
 CREDIT = ("Facts are credited to the outlets that reported them, and posts to their authors. Follow each link to read "
           "the original work.")
 
@@ -207,7 +209,8 @@ class Stage3:
         out = []
         for e in self.inbox1()["events"]:
             m = Stage2.measured(e)
-            out.append({"id": e["id"], "title": e["title"], **m, "claims": len(e.get("claims") or []),
+            out.append({"id": e["id"], "title": e["title"], "title_original": e.get("title_original"),
+                        "title_language": e.get("title_language"), **m, "claims": len(e.get("claims") or []),
                         "compared": bool(e.get("comparison")), "posts": posts.get(e["id"], 0), "piece": self.summary(e["id"])})
         out.sort(key=lambda e: (e.get("last_seen") or "", e["id"]), reverse=True)   # newest first, as in Stages 1 and 2
         return out
@@ -221,7 +224,8 @@ class Stage3:
         for a in e.get("articles") or []:
             key = "a:" + a["url"]
             out[key] = {"key": key, "kind": "article", "author": nm(a.get("outlet")) or None, "date": a.get("published_at"),
-                        "title": a.get("headline") or a["url"], "site": None, "url": a["url"], "outlet": a.get("outlet")}
+                        "title": a.get("headline") or a["url"], "title_en": a.get("headline_en"), "site": None, "url": a["url"],
+                        "outlet": a.get("outlet"), **{k: a.get(k) for k in SAID}}
         for p in self.posts(eid):
             key = "p:" + p["url"]
             if key in out:
@@ -341,8 +345,8 @@ class Stage3:
                                     "excerpt": words_},
                          "refs": ["p:" + p["url"]], "label_suggested": "social_unconfirmed"})
         for a in e.get("articles") or []:
-            opts.append({"key": "article:" + a["url"], "kind": "article", "text": a.get("headline") or a["url"],
-                         "detail": {"outlet": a.get("outlet"), "outlet_name": nm(a.get("outlet")), "headline": a.get("headline"),
+            opts.append({"key": "article:" + a["url"], "kind": "article", "text": a.get("headline_en") or a.get("headline") or a["url"],
+                         "detail": {"outlet": a.get("outlet"), "outlet_name": nm(a.get("outlet")), "headline": a.get("headline"), **{k: a.get(k) for k in SAID},
                                     "published_at": a.get("published_at")},
                          "refs": ["a:" + a["url"]], "label_suggested": "single_source"})
         for o in opts:
@@ -763,7 +767,7 @@ class Stage3:
         docs = {}
         for doc in DOCS:
             docs[doc] = {"versions": self.versions(eid, doc), "check": self.last_check(eid, doc), "checked": self.checked(eid, doc)}
-        return {"event": {**{k: e.get(k) for k in ("id", "title", "researched_at", "compared_by")}, **Stage2.measured(e),
+        return {"event": {**{k: e.get(k) for k in ("id", "title", "title_original", "title_language", "researched_at", "compared_by")}, **Stage2.measured(e),
                           "claims": len(e.get("claims") or []), "compared": bool(e.get("comparison"))},
                 "brief": (social.get("brief") or {}).get("summary") if social.get("brief") else None,
                 "piece": self.piece(eid) or {"event_id": eid, "notes": "", "notes_input": None, "make": None, "story_writer": None},

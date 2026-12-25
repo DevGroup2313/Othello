@@ -13,6 +13,7 @@ h1 { font-size: 20px; margin: 0 0 4px; }
 h2 { font-size: 16px; margin: 18px 0 8px; }
 h3 { font-size: 14px; margin: 12px 0 6px; }
 a { color: var(--accent); }
+a.out { text-decoration: underline; cursor: pointer; }
 .soft { color: var(--soft); }
 .small { font-size: 12.5px; }
 .row { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
@@ -103,3 +104,7 @@ button.link { border: 0; background: none; color: var(--accent); padding: 0; tex
 .step .platforms { flex-wrap: wrap; gap: 4px; }
 .step .platforms button { padding: 3px 8px; font-size: 12.5px; }
 input.author { width: 16em; font-size: 12.5px; padding: 2px 6px; }
+
+/* a source: the headline in English, the original under it, then its language and the outlet's country */
+.headline .original { margin-top: 2px; overflow-wrap: anywhere; }
+.headline .whence { margin-top: 1px; }

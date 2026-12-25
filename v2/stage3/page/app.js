@@ -2,7 +2,7 @@
 // Stage 3's page: a list of the events from Stage 1; choosing one opens its workspace, with five steps above:
 // your thoughts, sources and labels, writing, checks, export.
 const view = document.getElementById("view"), jobEl = document.getElementById("job"), stepsEl = document.getElementById("steps");
-let tab = null, S = null, L = null, W = null, timer = null, seenJob, stepsSig = null;
+let tab = null, S = null, L = null, W = null, timer = null, seenJob, stepsSig = null, sentAt;
 let chosen = null;
 try { chosen = Number(localStorage.getItem("event:" + location.port)) || null; } catch (e) { /* private window */ }
 const T = tabs(document.getElementById("tabs"), [["events", "Events"], ["record", "Record"]], id => { tab = id; draw(); });
@@ -70,7 +70,10 @@ async function poll() {
   }
   const changed = seenJob !== undefined && key !== seenJob;
   seenJob = key;
-  if (changed && tab) draw(); else drawSteps();
+  // events newly sent to this stage appear by themselves in the list; an open event waits, so nothing being written is disturbed
+  const sent = [S.inbox.stage1.made_at, S.inbox.stage2.made_at].join(), arrived = sentAt !== undefined && sent !== sentAt && !chosen;
+  sentAt = sent;
+  if ((changed || arrived) && tab) draw(); else drawSteps();
   timer = setTimeout(poll, j ? 1000 : 5000);
 }
 
@@ -157,8 +160,8 @@ function list() {
     h("table", { class: "pick" }, h("tr", {}, h("th", {}, "Outlets"), h("th", {}, "Event"), h("th", {}, "Posts"), h("th", {}, "Your work"), h("th")),
       L.events.map(e => h("tr", { onclick: () => choose(e.id) },
         h("td", { class: "fit" }, countBadge(e, true)),
-        h("td", {}, h("strong", {}, e.title),
-          h("div", { class: "small soft" }, (e.outlets || []).map(outletName).join(" · "), e.last_seen ? ` · latest ${short(e.last_seen, true)}` : "")),
+        h("td", {}, h("strong", {}, e.title), titleNote(e),
+          h("div", { class: "small soft" }, (e.outlets || []).map(outletAt).join(" · "), e.last_seen ? ` · latest ${short(e.last_seen, true)}` : "")),
         h("td", { class: "small nowrap" }, e.posts ? plural(e.posts, "post") : "none"),
         h("td", { class: "small" }, workLine(e.piece)),
         h("td", { class: "fit" }, h("button", { onclick: ev => { ev.stopPropagation(); choose(e.id); } }, "Open"))))));
@@ -198,8 +201,8 @@ function header() {
   const e = W.event, nm = namer(e.outlets || []);
   const posts = W.options.filter(o => o.kind === "post").length;
   return h("div", { class: "panel" }, h("div", { class: "event-head" }, countBadge(e),
-    h("div", { class: "grow" }, h("h2", {}, e.title),
-      h("div", {}, (e.outlets || []).map(o => outletChip(nm, o.domain))),
+    h("div", { class: "grow" }, h("h2", {}, e.title), titleNote(e),
+      h("div", {}, (e.outlets || []).map(o => h("span", { class: "chip", title: o.domain }, outletAt({ ...o, name: nm(o.domain) })))),
       h("div", { class: "small soft" }, e.first_seen && e.last_seen && e.first_seen !== e.last_seen
         ? `First reported ${short(e.first_seen, true)}, latest ${short(e.last_seen, true)}` : e.first_seen ? `Reported ${short(e.first_seen, true)}` : ""),
       h("div", { class: "small" }, e.claims ? `In the news: ${plural(e.claims, "claim")}${e.compared ? ", compared across outlets" : " (not compared yet)"}. `
@@ -299,12 +302,12 @@ function optionBody(o) {
     case "only_one": return [h("div", {}, o.text), h("div", { class: "small" }, h("span", { class: "chip" }, d.outlet_name))];
     case "claim": return [h("div", {}, o.text), o.label_suggested === "two_plus_independent" ? ownersNote(d) : null, d.quote ? h("blockquote", {}, `“${d.quote}”`, d.who ? ` (${d.who})` : "") : null,
       d.grounded === 0 ? h("span", { class: "chip warn" }, "its figure or quote was not found in the article") : null,
-      o.refs[0] ? h("div", { class: "small" }, link(refOf(o.refs[0]).url, "open the article")) : null];
+      o.refs[0] ? h("div", { class: "small" }, link(refOf(o.refs[0]).url, "open the article"), whence(refOf(o.refs[0]))) : null];
     case "post": return [h("div", { class: "small row" }, h("span", { class: "chip" }, d.site), d.video ? h("span", { class: "chip" }, "video") : null,
       h("strong", {}, d.author || "author unknown"), link(d.url, d.video ? "open the video" : "open the post")),
       h("blockquote", {}, o.text.length > 400 ? o.text.slice(0, 400) + "…" : o.text),
       d.stance || d.perspective ? h("div", { class: "small soft" }, [d.stance, d.perspective, d.firsthand ? "says they saw it" : null].filter(Boolean).join(" · ")) : null];
-    default: return [link(refOf(o.refs[0]).url, o.text), h("div", { class: "small soft" }, d.outlet_name || "", d.published_at ? " · " + short(d.published_at, true) : "")];
+    default: return [headline({ ...d, url: refOf(o.refs[0]).url }, d.headline || o.text), h("div", { class: "small soft" }, d.outlet_name || "", d.published_at ? " · " + short(d.published_at, true) : "")];
   }
 }
 
@@ -347,8 +350,9 @@ function sourceRow(s) {
 function refLine(r) {
   const label = r.kind === "post" ? `${r.author || "author unknown"} on ${r.site}${r.video ? " (video)" : ""}${r.date ? ", " + String(r.date).slice(0, 10) : ""}`
     : `${r.author}${r.site ? ", " + r.site : ""}${r.date ? ", " + String(r.date).slice(0, 10) : ""}`;
-  const title = r.kind === "article" && r.title ? (r.title.length > 80 ? r.title.slice(0, 80) + "…" : r.title) : null;
-  return h("div", {}, link(r.url, label), title ? h("span", { class: "soft" }, `: “${title}”`) : null, " ",
+  const cut = t => t.length > 80 ? t.slice(0, 80) + "…" : t;
+  const title = r.kind === "article" && r.title ? `: “${cut(r.title_en || r.title)}”${r.title_en ? ` (original: “${cut(r.title)}”)` : ""}` : null;
+  return h("div", {}, link(r.url, label), title ? h("span", { class: "soft" }, title, whence(r)) : null, " ",
     h("button", { class: "link small", onclick: ev => ev.target.replaceWith(refEditor(r)) }, r.kind === "post" ? "add or correct the author or date" : "add the reporter or date"));
 }
 

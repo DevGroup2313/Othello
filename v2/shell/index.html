@@ -11,6 +11,7 @@
 <nav id="nav" class="hidden">
   <div class="brand">Othello <span class="soft small">v2</span></div>
   <div id="stages"></div>
+  <button data-view="clavis"><span class="dot" id="clavis-dot"></span>Clavis</button>
   <hr>
   <button data-view="settings">Settings</button>
   <button data-view="record">Record</button>
@@ -19,10 +20,16 @@
 </nav>
 <main id="main" class="hidden">
   <div id="frames"></div>
+  <section id="clavis" class="view hidden" aria-label="Clavis">
+    <div id="clavis-bar" class="row"></div>
+    <div id="clavis-told" class="hidden" role="status"></div>
+    <div id="clavis-room"></div>
+  </section>
   <section id="settings" class="view hidden"></section>
   <section id="record" class="view hidden"></section>
 </main>
 <script src="/common/base.js"></script>
+<script src="clavis.js"></script>
 <script src="shell.js"></script>
 </body>
 </html>

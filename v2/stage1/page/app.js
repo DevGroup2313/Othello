@@ -153,8 +153,8 @@ function eventCard(e) {
   return h("div", { class: "panel", id: "ev-" + e.id },
     h("div", { class: "event-head" },
       h("div", { class: "count", title: "Different outlets that published this story" }, h("strong", {}, e.outlet_count), h("span", {}, e.outlet_count === 1 ? "outlet" : "outlets")),
-      h("div", { class: "grow" }, h("h2", {}, e.title),
-        h("div", {}, e.outlets.map(o => h("span", { class: "chip", title: o.domain }, outletName(o)))),
+      h("div", { class: "grow" }, h("h2", {}, e.title), titleNote(e),
+        h("div", {}, e.outlets.map(o => h("span", { class: "chip", title: o.domain }, outletAt(o)))),
         e.found_outlets ? h("div", { class: "small" }, `Clavis's news search found ${plural(e.found_outlets, "more outlet")} with a report that may be this story (see “Other reports found”).`) : null,
         h("div", { class: "small soft" }, `${when2} · ${plural(e.articles.length, "article")} · `,
           mine ? h("span", { class: "chip now" }, "Researching now") : e.researched_at ? "researched " + short(e.researched_at) : "not researched yet")),
@@ -166,7 +166,7 @@ function eventCard(e) {
     h("details", {}, h("summary", {}, "Articles and how each was read"),
       h("table", {}, e.articles.map(a => h("tr", {},
         h("td", {}, h("span", { class: "chip", title: a.outlet }, a.outlet_name || a.outlet), a.role === "research" ? h("span", { class: "chip" }, "found by search") : null),
-        h("td", {}, link(a.url, a.headline), a.summary ? h("div", { class: "small soft" }, a.summary) : null,
+        h("td", {}, headline(a, undefined, correct), a.summary ? h("div", { class: "small soft" }, a.summary) : null,
           a.wire_credit ? h("div", { class: "small" }, "Credits a news agency: " + a.wire_credit) : null),
         h("td", { class: "small" }, when(a.published_at), h("div", { class: "soft" }, a.time_is || "")),
         h("td", { class: "small" }, readChip(a.read_status), a.read_note ? h("div", { class: "soft" }, a.read_note) : null),
@@ -210,7 +210,7 @@ function comparison(c, e, nm) {
 }
 
 function addClaim(e, nm) {
-  const art = h("select", {}, e.articles.map(a => h("option", { value: a.id }, nm(a.outlet) + ": " + a.headline.slice(0, 60))));
+  const art = h("select", {}, e.articles.map(a => h("option", { value: a.id }, nm(a.outlet) + ": " + (a.headline_en || a.headline).slice(0, 60))));
   const text = h("input", { class: "grow", placeholder: "The claim, in your words" }), num = h("input", { placeholder: "Figure (optional)" });
   return h("div", { class: "row" }, art, text, num, h("button", { onclick: async () => {
     if (!text.value.trim()) return;
@@ -231,6 +231,7 @@ async function outlets() {
           h("li", {}, "Each difference is listed with the other versions, so you can judge it.")))),
     h("table", {}, h("tr", {}, ["Outlet", "Articles", "Events", "First to report", "Agrees", "Differs from most (kept)", "Read through Clavis", "Credits agencies"].map(t => h("th", {}, t))),
       outlets.map(o => [h("tr", {}, h("td", {}, h("strong", {}, outletName(o)), o.name ? h("div", { class: "small soft" }, o.domain) : null,
+          h("div", { class: "small", title: o.country_from ? "From: " + o.country_from : null }, o.country || "country unknown"),
           o.owner_group ? h("div", { class: "small" }, "Owner: " + o.owner_group) : null,
           o.notes ? h("div", { class: "small soft" }, o.notes) : null, outletEdit(o)),
         h("td", {}, o.articles), h("td", {}, o.events), h("td", {}, o.first_to_report), h("td", {}, o.agreed_points),
@@ -248,20 +249,35 @@ async function outlets() {
 // owner and notes open only when asked for, so each outlet keeps one row
 function outletEdit(o) {
   const owner = h("input", { value: o.owner_group || "", placeholder: "Owner or group (optional)" });
+  const country = h("input", { value: o.country || "", placeholder: "Country (empty: as Wikidata records it)" });
   const notes = h("textarea", { placeholder: "Your notes on this outlet" });
   notes.value = o.notes || "";
-  return h("details", { class: "small" }, h("summary", {}, o.owner_group || o.notes ? "Edit owner and notes" : "Add owner and notes"),
-    h("div", { class: "panel" }, owner, notes, h("button", { onclick: async () => {
-      await api("/api/outlets/update", { id: o.id, owner_group: owner.value, notes: notes.value }); say(jobEl, "Saved."); draw(); } }, "Save")));
+  return h("details", { class: "small" }, h("summary", {}, o.owner_group || o.notes ? "Edit country, owner and notes" : "Add country, owner or notes"),
+    h("div", { class: "panel" }, country, owner, notes, h("button", { onclick: async () => {
+      await api("/api/outlets/update", { id: o.id, country: country.value, owner_group: owner.value, notes: notes.value }); say(jobEl, "Saved."); draw(); } }, "Save")));
 }
 
 // ---------------------------------------------------------------- headlines
+async function correct(text, en) {
+  try { await api("/api/headlines/correct", { text, en }); say(jobEl, en.trim() ? "Saved: your translation is shown from now on." : "Removed: the machine will translate it again."); } catch (e) { say(jobEl, e.message, true); }
+  draw();
+}
+
+// how many headlines are in other languages, and what to do when the translator is not on this computer
+function languagesLine() {
+  const w = S && S.headlines; if (!w || !w.other) return null;
+  const busy = S.jobs && S.jobs.running;
+  return h("div", { class: "panel small" }, `${plural(w.other, "headline")} in other languages: ${w.translated} translated into English on this computer`, w.waiting ? `, ${w.waiting} waiting. ` : ".",
+    w.waiting ? [h("button", { class: "small", disabled: busy || null, onclick: () => run("/api/headlines", {}) }, "Translate the waiting headlines"),
+      h("span", { class: "soft" }, " If they stay waiting, an admin can download the translator in Settings, under Models on this computer.")] : null);
+}
+
 async function headlines() {
   const { articles } = await api("/api/articles");
   const url = h("input", { class: "grow", placeholder: "Article address" }), head = h("input", { class: "grow", placeholder: "Headline" });
-  fill(view, h("div", { class: "panel row" }, url, head, h("button", { onclick: async () => { await api("/api/articles", { rows: [{ url: url.value, headline: head.value }] }); draw(); } }, "Add by hand")),
+  fill(view, languagesLine(), h("div", { class: "panel row" }, url, head, h("button", { onclick: async () => { await api("/api/articles", { rows: [{ url: url.value, headline: head.value }] }); draw(); } }, "Add by hand")),
     h("table", {}, h("tr", {}, h("th", { class: "name" }, "Outlet"), h("th", {}, "Headline"), h("th", { class: "nowrap" }, "Time"), h("th", {}, "Event")),
-      articles.map(a => h("tr", {}, h("td", { class: "name", title: a.outlet }, a.outlet_name || a.outlet), h("td", {}, link(a.url, a.headline)),
+      articles.map(a => h("tr", {}, h("td", { class: "name", title: a.outlet }, a.outlet_name || a.outlet), h("td", {}, headline(a, undefined, correct)),
         h("td", { class: "small nowrap" }, short(a.published_at)),
         h("td", { class: "small" }, a.event_id ? h("a", { href: "#", title: a.event_title, onclick: ev => { ev.preventDefault(); focusEvent = a.event_id; T.pick("events"); } },
           a.event_title.length > 48 ? a.event_title.slice(0, 47).trimEnd() + "…" : a.event_title) : "")))));
@@ -294,8 +310,8 @@ function foundList(e, nm) {
   return h("details", {}, h("summary", {}, `Other reports found (${f.length} from ${outlets} outlets, ${langs} language${langs === 1 ? "" : "s"})`),
     h("p", { class: "small soft" }, "Found by Clavis's news search inside the event's dates. The first few from new outlets are read automatically; press “Read and add” to read another. A headline in another language was matched on the names GDELT found in the article, so check that it is about this event."),
     h("table", {}, f.map(r => h("tr", {},
-      h("td", {}, outletChip(nm, r.site), r.language && r.language !== "English" ? h("span", { class: "chip" }, r.language) : null),
-      h("td", {}, link(r.url, r.title || r.url),
+      h("td", {}, outletChip(nm, r.site)),
+      h("td", {}, headline(r, r.title || "", correct),
         r.copies ? h("div", { class: "small soft" }, `The same headline at ${r.copies} other outlet${r.copies === 1 ? "" : "s"} (often one agency's story)`) : null,
         r.matched_on ? h("div", { class: "small soft" }, "Matched on " + r.matched_on) : null),
       h("td", { class: "small" }, when(r.date), h("div", { class: "soft" }, r.date_is || ""), h("div", { class: "soft" }, r.source || "")),

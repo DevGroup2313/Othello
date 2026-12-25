@@ -38,10 +38,11 @@ jobs:
         run: python -m pytest -q v2/tests
       - name: Clavis's tests (no network)
         run: |
-          set -e
-          for t in t_gdelt_files t_news t_service t_research t_web_get; do
+          set -eo pipefail
+          for t in t_gdelt_files t_news t_service t_research t_web_get t_othello; do
             python -I vendor/clavis-othello/tests/$t.py | tail -1
           done
+          node vendor/clavis-othello/tests/t_rank.js | tail -1
 
   build:
     name: App for ${{ matrix.label }}

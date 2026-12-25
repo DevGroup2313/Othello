@@ -41,6 +41,7 @@ from v2.common.schemas import SCHEMAS  # noqa: E402
 from v2.common.server import ApiError, App  # noqa: E402
 from v2.own_models import OwnModels  # noqa: E402
 
+NO_CLAVIS = "Clavis Othello is not here, so links cannot be opened. The rest of Othello works as usual."
 STAGES = [
     {"id": "stage1", "name": "1 · News outlets", "module": "v2.stage1.helper", "clavis": True},
     {"id": "stage2", "name": "2 · Social media", "module": "v2.stage2.helper", "clavis": True},
@@ -138,6 +139,8 @@ class Gateway:
         self.own = own or OwnModels(folder)
         self._providers: dict = {}
         self._engine = None
+        self.heavy = threading.RLock()           # one large model at a time: the writing model, or the headline translator
+        self.close_other: Callable = lambda: None
 
     # -------------------------------------------------- the profile: the pipeline's models, each task's, each stage's
 
@@ -357,12 +360,19 @@ class Gateway:
                 schema = SCHEMAS.get(task) if body.get("json") and spec["provider"] in ("builtin", "ollama", "openai_compat") else None
                 kw = dict(model=spec["model"], system=system, user=user, temperature=body.get("temperature"),
                           max_tokens=int(body.get("max_tokens") or 1500))
-                try:
-                    r = p.chat(json_schema=schema, **kw)
-                except Exception:
-                    if schema is None:
-                        raise
-                    r = p.chat(json_schema=None, **kw)   # a server that does not take schemas: ask without one
+                def ask():
+                    try:
+                        return p.chat(json_schema=schema, **kw)
+                    except Exception:
+                        if schema is None:
+                            raise
+                        return p.chat(json_schema=None, **kw)   # a server that does not take schemas: ask without one
+                if spec["provider"] == "builtin":
+                    with self.heavy:
+                        self.close_other()               # the headline translator closes first
+                        r = ask()
+                else:
+                    r = ask()
         except Exception as e:  # the stage hears why in plain words
             raise ApiError(502, f"The model ({spec['provider']}/{spec['model']}) could not answer: {e}")
         return {"text": r.text, "model": f"{spec['provider']}/{spec['model']}", "served": getattr(r, "model", None),
@@ -381,7 +391,8 @@ class Gateway:
 
 class Host:
     def __init__(self, data_dir: Path, *, factory: Callable | None = None, clavis_service: str | None = None,
-                 extra_allow: dict | None = None, builtin_clavis: bool = True, require_sign_in: bool = True):
+                 extra_allow: dict | None = None, builtin_clavis: bool = True, require_sign_in: bool = True,
+                 clavis_port: int = 0):
         self.data = Path(data_dir)
         self.host_dir = self.data / "host"
         self.host_dir.mkdir(parents=True, exist_ok=True)
@@ -391,6 +402,10 @@ class Host:
         from othello.engine import CATALOG
         self.gateway = Gateway(self.host_dir, self.host_dir / "profile.json", self.keys, factory,
                                OwnModels(self.host_dir, reserved=set(CATALOG)))
+        from v2.headlines.service import Headlines
+        self.headlines = Headlines(self.host_dir / "translator", self.gateway.heavy, stage_command("v2.headlines.worker"),
+                                   before=lambda: self.gateway._engine and self.gateway._engine.stop_all())
+        self.gateway.close_other = self.headlines.close
         self.webview = None                      # Othello's window system, once its window opens ("Choose a file…")
         self.own_job: dict = {"running": False}  # adding or trying a model file, one at a time
         self._job_lock = threading.Lock()
@@ -400,7 +415,11 @@ class Host:
         self.stage_info: dict[str, dict] = {}
         self.clavis_service = clavis_service     # an address given from outside (tests); otherwise Clavis is built in
         self.clavis_file: str | None = None      # the built-in Clavis's service.json, handed to the stages
-        self.clavis = None
+        self.clavis = None                       # the Clavis Othello plugin, a program of its own (v2/clavis.py)
+        self.clavis_port = clavis_port           # its usual address when the app runs; any free one in tests
+        from v2.webtab import WebTab
+        self.tab = WebTab(self.host_dir / "clavis-tab", log=lambda m: self.record.add("clavis_tab", "system", note=m))
+        self.link_asked = 0                      # counts links sent to the Clavis tab, so the page knows to show it
         self.builtin_clavis = builtin_clavis and not clavis_service
         self.extra_allow = extra_allow or {}
         self.require_sign_in = require_sign_in
@@ -623,14 +642,29 @@ class Host:
         def engine_cancel(body, q):
             self.gateway.engine().cancel_download()
 
+        @s.route("GET", "/api/headlines")
+        def headline_state(body, q):
+            return self.headlines.status()
+
+        @s.route("POST", "/api/headlines")
+        def headline_model(body, q):
+            admin()
+            what = body.get("what")
+            if what not in ("download", "cancel", "remove"):
+                raise ValueError("unknown action")
+            getattr(self.headlines, what)()
+            self.record.add("headline_model_" + what, "person")
+            return self.headlines.status()
+
         @s.route("GET", "/api/clavis")
         def clavis_status(body, q):
             from v2.clavis import load_gdelt_choice
             c = self.clavis
-            files = c.service.STATE.get("gdelt_files") if c and c.service else None
-            return {"built_in": bool(c and c.info), "url": (c.info or {}).get("url") if c else None,
+            up = bool(c and c.state == "running")
+            return {"built_in": up, "url": (c.info or {}).get("url") if c else None, "state": c.state if c else "missing",
                     "window": bool(c and c.webview), "files_found": bool(c and c.available),
-                    "gdelt_choice": load_gdelt_choice(self.host_dir), "gdelt_files": files.status() if files else None}
+                    "gdelt_choice": load_gdelt_choice(self.host_dir),
+                    "gdelt_files": (c.last_status or {}).get("gdelt_files") if up else None}
 
         @s.route("POST", "/api/clavis")
         def clavis_save(body, q):
@@ -639,6 +673,74 @@ class Host:
             choice = save_gdelt_choice(self.host_dir, str(body.get("gdelt") or ""))
             self.record.add("gdelt_files_choice", "person", choice=choice)
             return {"gdelt_choice": choice, "note": "Takes effect when Othello next starts."}
+
+        # -------------------------------------------------- the Clavis tab
+
+        @s.route("GET", "/api/clavis/tab")
+        def clavis_tab(body, q):
+            """What the tab shows now: is the plugin there, and what is open in the browser view. Never waits for it."""
+            c = self.clavis
+            return {"state": c.state if c else "missing", "message": c.message() if c else NO_CLAVIS, "note": c.note if c else "",
+                    "home": c.home if c else None, "restarts": c.restarts if c else 0, "native": self.tab.native, "problem": self.tab.problem,
+                    "view": dict(self.tab.state), "asked": self.link_asked}
+
+        @s.route("POST", "/api/clavis/open")
+        def clavis_open(body, q):
+            return self.open_in_clavis(str(body.get("url") or ""))
+
+        @s.route("POST", "/api/clavis/go")
+        def clavis_go(body, q):
+            """The tab's own box: an address opens that page, words are searched in Clavis, nothing goes to its first page."""
+            import re
+            import urllib.parse
+            text = " ".join(str(body.get("text") or "").split())[:2000]
+            c = self.clavis_running()
+            if body.get("first") and self.tab.used:      # a link came first; the first page may not replace it
+                return {"url": self.tab.state["url"]}
+            if not text:
+                url = c.home
+            elif text.startswith(c.home):        # Clavis's own page, opened again
+                url = text
+            elif re.match(r"^https?://", text, re.I) or re.match(r"^[^\s/]+\.[a-z]{2,}([/:?#]\S*)?$", text, re.I):
+                return self.open_in_clavis(text if "://" in text else "https://" + text)
+            else:
+                url = c.home + "#/search?" + urllib.parse.urlencode({"q": text, "m": "browse", "t": "all"})
+            self.tab.navigate(url)
+            return {"url": url}
+
+        @s.route("POST", "/api/clavis/do")
+        def clavis_do(body, q):
+            self.tab.act(str(body.get("what") or ""))
+
+        @s.route("POST", "/api/clavis/place")
+        def clavis_place(body, q):
+            """Where the page keeps room for the browser view, in the page's own pixels; hidden while the plugin is away."""
+            try:
+                self.tab.place(*(body.get(k) or 0 for k in ("x", "y", "w", "h")), ratio=body.get("ratio") or 1,
+                               visible=bool(body.get("visible")) and bool(self.clavis and self.clavis.state == "running"))
+            except TypeError:
+                raise ValueError("a place is four numbers")
+
+        @s.route("POST", "/api/clavis/restart")
+        def clavis_restart(body, q):
+            if self.clavis is None:
+                raise ValueError(NO_CLAVIS)
+            self.record.add("clavis_restarted", "person")
+            threading.Thread(target=self.clavis.restart, name="clavis-restart", daemon=True).start()
+
+        @s.route("POST", "/api/clavis/read")
+        def clavis_read(body, q):
+            """Only where there is no browser view (Othello running in a web browser): the page's text, read through
+            Clavis, which honours robots.txt. It is shown once and kept nowhere."""
+            got = self.clavis_running().ask("/v1/read", {"url": str(body.get("url") or "")}, timeout=40)
+            return {k: got.get(k) for k in ("url", "title", "site", "published", "authors", "text")}
+
+        @s.route("POST", "/plugin/browse", open_route=True)
+        def plugin_browse(body, q, headers):
+            c = self.clavis
+            if c is None or not secrets.compare_digest(headers.get("X-Plugin-Key") or "", c.window_key):
+                raise ApiError(403, "not allowed")
+            return {"opened": bool(c.browse(str(body.get("url") or ""), body.get("capture")))}
 
         @s.route("GET", "/api/record")
         def record(body, q):
@@ -672,6 +774,20 @@ class Host:
                             **({"picked_by_person": True} if body.get("model") else {}))
             return out
 
+        @g.route("POST", "/api/headlines", open_route=True)
+        def translate(body, q, headers):
+            """Headlines from Stage 1: which language each is in, and its English when the translator is on this computer."""
+            sid = stage_of(headers)
+            if sid != "stage1":
+                raise ApiError(403, "only Stage 1 sends headlines")
+            started = time.time()
+            out = self.headlines.run([r for r in body.get("rows") or [] if isinstance(r, dict)])
+            done = sum(1 for r in out["rows"] if r.get("en"))
+            if done:
+                self.record.add("headlines_translated", sid, headlines=done, model="MADLAD-400 3B, on this computer",
+                                seconds=round(time.time() - started, 1))
+            return out
+
     # -------------------------------------------------- who is signed in
 
     def sign_in(self, user: dict) -> None:
@@ -685,11 +801,57 @@ class Host:
         if self.user:
             self.record.add("signed_out", self.user["username"])
         self.user = None
+        self.tab.place(0, 0, 0, 0, visible=False)
         for sid in self.stage_info:
             self.tell(sid)
 
+    # -------------------------------------------------- the Clavis tab
+
+    def clavis_running(self):
+        from v2.common.clients import ServiceError
+        c = self.clavis
+        if c is None or c.state != "running":
+            raise ServiceError(c.message() if c else NO_CLAVIS)
+        return c
+
+    def open_in_clavis(self, url: str) -> dict:
+        """Every link a person presses in Othello comes here. Clavis checks it, and its tab opens it; no other browser
+        ever does. If Clavis is away, the link is not opened, and the tab says why."""
+        from v2.clavis import PluginDown
+        from v2.common.clients import ServiceError
+        c = self.clavis_running()
+        try:
+            to = c.ask("/v1/open", {"url": url}, timeout=5)["url"]
+        except PluginDown as e:
+            raise ServiceError(f"{e} The link was not opened. Othello is not affected.")
+        self.tab.navigate(to)
+        self.record.add("link_opened_in_clavis", "person", url=to[:500])
+        return {"url": to, "native": self.tab.native}
+
+    def link_from_window(self, url: str) -> None:
+        """A link Othello's window would have given to the computer's own browser: the Clavis tab takes it instead."""
+        def go():
+            try:
+                self.open_in_clavis(url)
+            except Exception as e:
+                self.record.add("link_not_opened", "system", why=str(e)[:200])
+            self.link_asked += 1
+        threading.Thread(target=go, name="link", daemon=True).start()
+
     def shell_record_person(self) -> None:
         self.record.person = lambda: f"{self.user['name']} ({self.user['username']})" if self.user else None
+
+    def attach_window(self, window) -> None:
+        """Othello's own window is about to open: the Clavis tab gets its browser view in it, and a link the window
+        would have given to the computer's own browser comes to that tab instead."""
+        from v2.webtab import keep_links_inside
+        self.tab.attach(window)
+
+        def keep():
+            keep_links_inside(self.link_from_window)     # returns nothing: pywebview reads what an event's reader returns
+        if hasattr(window.events, "before_show"):
+            window.events.before_show += keep
+        window.events.loaded += keep
 
     def tell(self, sid: str) -> None:
         """Tells a stage who is signed in (or that no one is), with the key only the host and that stage hold."""
@@ -721,10 +883,13 @@ class Host:
         self.shell.serve(shell_port)
         self.gw.serve(0)
         if self.builtin_clavis:
-            from v2.clavis import BuiltInClavis, gdelt_files_setting, load_gdelt_choice
-            self.clavis = BuiltInClavis(self.data / "clavis", log=lambda m: self.record.add("clavis", "system", note=m),
-                                        gdelt_files=gdelt_files_setting(choice=load_gdelt_choice(self.host_dir)))
-            info = self.clavis.start()
+            from v2.clavis import ClavisPlugin, gdelt_files_setting, load_gdelt_choice
+            self.clavis = ClavisPlugin(self.data / "clavis", log=lambda m: self.record.add("clavis", "system", note=m),
+                                       gdelt_files=gdelt_files_setting(choice=load_gdelt_choice(self.host_dir)),
+                                       port=self.clavis_port)
+            self.clavis.window_url = f"http://127.0.0.1:{self.shell.port}/plugin/browse"
+            self.clavis.start()
+            info = self.clavis.info              # kept even if it did not start: a later start uses the same address
             if info:
                 self.clavis_service, self.clavis_file = info["url"], info["file"]
         for st in STAGES:
@@ -840,7 +1005,8 @@ def main(argv: list[str] | None = None) -> int:
     if args.selftest:
         from v2.selftest import selftest
         return selftest(args.engine_chat, args.report)
-    host = Host(Path(args.data_dir))
+    from v2.clavis import PAGE_PORT
+    host = Host(Path(args.data_dir), clavis_port=PAGE_PORT)
     url = host.start(args.port)
     print(f"Othello v2 is at {url}", flush=True)
     try:
@@ -869,7 +1035,8 @@ def main(argv: list[str] | None = None) -> int:
             if host.clavis is not None:
                 host.clavis.attach_window(webview)    # research windows for X and TikTok open from here
             host.webview = webview                    # Settings' "Choose a file…" opens the computer's own file window
-            webview.create_window("Othello", url, width=1360, height=900, min_size=(900, 600))
+            window = webview.create_window("Othello", url, width=1360, height=900, min_size=(900, 600))
+            host.attach_window(window)
             webview.start(private_mode=False, storage_path=str(host.host_dir / "webview"))
     except KeyboardInterrupt:
         pass

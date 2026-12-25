@@ -9,6 +9,8 @@ import threading
 import time
 from pathlib import Path
 
+from . import countries
+
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS sources (id INTEGER PRIMARY KEY, kind TEXT NOT NULL, name TEXT NOT NULL, url TEXT,
   query TEXT, enabled INTEGER NOT NULL DEFAULT 1, last_status TEXT, last_run TEXT, feed_url TEXT, feed_how TEXT);
@@ -36,6 +38,8 @@ CREATE TABLE IF NOT EXISTS flags (id INTEGER PRIMARY KEY, event_id INTEGER NOT N
 CREATE TABLE IF NOT EXISTS found_reports (id INTEGER PRIMARY KEY, event_id INTEGER NOT NULL REFERENCES events(id) ON DELETE CASCADE,
   url TEXT NOT NULL, title TEXT, site TEXT, date TEXT, date_is TEXT, source TEXT, language TEXT, matched_on TEXT,
   copies INTEGER, credit TEXT, article_id INTEGER, found_at TEXT NOT NULL, UNIQUE (event_id, url));
+CREATE TABLE IF NOT EXISTS headlines (text TEXT PRIMARY KEY, code TEXT, language TEXT NOT NULL, language_from TEXT, en TEXT,
+  en_by TEXT, note TEXT, at TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS steps (name TEXT PRIMARY KEY, at TEXT NOT NULL, result TEXT);
 """
 
@@ -50,6 +54,14 @@ class Store:
         self._local = threading.local()
         with self.conn() as c:
             c.executescript(SCHEMA)
+            have = {r[1] for r in c.execute("PRAGMA table_info(outlets)")}
+            for col in ("country", "country_from"):
+                if col not in have:
+                    c.execute(f"ALTER TABLE outlets ADD COLUMN {col} TEXT")
+            for oid, domain in c.execute("SELECT id, domain FROM outlets WHERE country_from IS NULL").fetchall():
+                where = countries.of(domain)
+                if where:
+                    c.execute("UPDATE outlets SET country = ?, country_from = ? WHERE id = ?", (where, countries.SOURCE, oid))
             have = {r[1] for r in c.execute("PRAGMA table_info(sources)")}
             for col in ("feed_url", "feed_how"):     # a database made before v2.0.0-test.3 gains the feed Othello found
                 if col not in have:
@@ -87,7 +99,27 @@ class Store:
             if name and (override or not row["name"]) and row["name"] != name:
                 self.run("UPDATE outlets SET name = ? WHERE id = ?", (name, row["id"]))
             return row["id"]
-        return self.run("INSERT INTO outlets (domain, name) VALUES (?, ?)", (domain, name))
+        where = countries.of(domain)
+        return self.run("INSERT INTO outlets (domain, name, country, country_from) VALUES (?, ?, ?, ?)",
+                        (domain, name, where, countries.SOURCE if where else None))
+
+    def dress(self, rows: list[dict], text: str = "headline", site: str = "outlet") -> list[dict]:
+        """Adds what a reader needs beside every source: the headline's language, its English if it has one, and the
+        outlet's country (with where each fact comes from). What is not known is said to be unknown, never guessed."""
+        said = {}
+        texts = list({r[text] for r in rows if r.get(text)})
+        for i in range(0, len(texts), 400):
+            part = texts[i:i + 400]
+            said.update({h["text"]: h for h in self.all(f"SELECT * FROM headlines WHERE text IN ({','.join('?' * len(part))})", tuple(part))})
+        places = {o["domain"]: o for o in self.all("SELECT domain, country, country_from FROM outlets")}
+        for r in rows:
+            h = said.get(r.get(text)) or {}
+            domain = str(r.get(site) or "").lower().removeprefix("www.")
+            o = places.get(domain) or {"country": countries.of(domain), "country_from": countries.SOURCE}
+            r.update(headline_en=h.get("en"), headline_language=h.get("language"), headline_code=h.get("code"),
+                     language_from=h.get("language_from"), translated_by=h.get("en_by"), translation_note=h.get("note"),
+                     country=o["country"], country_from=o["country_from"] if o["country"] else None)
+        return rows
 
     def add_article(self, *, url: str, headline: str, domain: str, outlet_name: str | None, published_at: str | None,
                     time_is: str, language: str | None, source_id: int | None, origin: str = "feed") -> tuple[int, bool]:

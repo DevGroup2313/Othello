@@ -7,6 +7,7 @@ import urllib.parse
 from pathlib import Path
 
 from ..common.helper import Jobs, serve_forever, setup
+from . import countries
 from .pipeline import Stage1
 from .store import Store, now
 
@@ -34,7 +35,9 @@ def build(argv=None):
             clavis_ok = True
         except Exception as e:
             clavis_state, clavis_ok = {"error": str(e)}, False
-        return {"counts": counts, "steps": db.steps(), "jobs": jobs.state(), "clavis": {"ok": clavis_ok, **clavis_state},
+        words = db.one("SELECT SUM(code != 'en') AS other, SUM(code != 'en' AND en IS NOT NULL) AS translated, "
+                       "SUM(code != 'en' AND en IS NULL) AS waiting FROM headlines")
+        return {"headlines": {k: v or 0 for k, v in words.items()}, "counts": counts, "steps": db.steps(), "jobs": jobs.state(), "clavis": {"ok": clavis_ok, **clavis_state},
                 "sources": db.all("SELECT * FROM sources ORDER BY id"), "allowed": sorted(sb.allow)}
 
     @app.route("POST", "/api/sources")
@@ -83,21 +86,31 @@ def build(argv=None):
 
     @app.route("GET", "/api/articles")
     def list_articles(body, q):
-        return {"articles": db.all("SELECT a.id, a.url, a.headline, a.published_at, a.time_is, a.origin, o.domain AS outlet, "
+        return {"articles": db.dress([{**a, "event_title": s1.titled({"title": a["event_title"]})["title"] if a["event_title"] else None}
+                                      for a in db.all("SELECT a.id, a.url, a.headline, a.published_at, a.time_is, a.origin, o.domain AS outlet, "
                                    "o.name AS outlet_name, "
                                    "(SELECT GROUP_CONCAT(event_id) FROM event_articles WHERE article_id = a.id) AS events, "
                                    "(SELECT e.id FROM event_articles ea JOIN events e ON e.id = ea.event_id "
                                    " WHERE ea.article_id = a.id ORDER BY e.id LIMIT 1) AS event_id, "
                                    "(SELECT e.title FROM event_articles ea JOIN events e ON e.id = ea.event_id "
                                    " WHERE ea.article_id = a.id ORDER BY e.id LIMIT 1) AS event_title "
-                                   "FROM articles a JOIN outlets o ON o.id = a.outlet_id ORDER BY a.published_at DESC LIMIT 500")}
+                                   "FROM articles a JOIN outlets o ON o.id = a.outlet_id ORDER BY a.published_at DESC LIMIT 500")])}
 
     def event_title(eid: int) -> str:
         e = db.one("SELECT title FROM events WHERE id = ?", (eid,))
         if not e:
             raise ValueError(f"There is no event {eid}.")
-        t = e["title"]
+        t = s1.titled(e)["title"]
         return "“" + (t if len(t) <= 70 else t[:69].rstrip() + "…") + "”"
+
+    @app.route("POST", "/api/headlines")
+    def headlines(body, q):
+        """The language of every new headline, and the English of those in another one."""
+        return jobs.start("Translating headlines", s1.headlines, about={"step": 1})
+
+    @app.route("POST", "/api/headlines/correct")
+    def correct(body, q):
+        return s1.correct_headline(str(body.get("text") or ""), body.get("en"), app.session.name())
 
     @app.route("POST", "/api/collect")
     def collect(body, q):
@@ -137,7 +150,9 @@ def build(argv=None):
                            (e["id"],))
             found = db.all("SELECT f.*, (SELECT status FROM reads r WHERE r.article_id = f.article_id ORDER BY r.id DESC LIMIT 1) "
                            "AS read_status FROM found_reports f WHERE f.event_id = ? ORDER BY f.article_id IS NULL, f.id", (e["id"],))
-            out.append({**e, **s1.measure(arts, found), "articles": arts, "claims": claims, "flags": flags, "found": found,
+            db.dress(arts)
+            db.dress(found, text="title", site="site")
+            out.append({**s1.titled(e), **s1.measure(arts, found), "articles": arts, "claims": claims, "flags": flags, "found": found,
                         "comparison": _json.loads(comp["result"]) if comp else None, "compared_by": comp["method"] if comp else None})
         # newest first, by each story's latest report (an event with no dated article goes last)
         out.sort(key=lambda e: (e["last_seen"] or "", e["id"]), reverse=True)
@@ -182,6 +197,13 @@ def build(argv=None):
     def update_outlet(body, q):
         db.run("UPDATE outlets SET owner_group = ?, notes = ? WHERE id = ?",
                (body.get("owner_group") or None, body.get("notes") or None, int(body["id"])))
+        if "country" in body:                        # a person's word replaces the table's; an empty box brings the table's back
+            typed = " ".join(str(body.get("country") or "").split())[:80]
+            o = db.one("SELECT domain, country FROM outlets WHERE id = ?", (int(body["id"]),))
+            if o and typed != (o["country"] or ""):
+                known = countries.of(o["domain"])
+                db.run("UPDATE outlets SET country = ?, country_from = ? WHERE id = ?",
+                       (typed or known, app.session.name() if typed else countries.SOURCE if known else None, int(body["id"])))
         record.add("outlet_updated", "person", id=body["id"])
 
     @app.route("GET", "/api/outlets")

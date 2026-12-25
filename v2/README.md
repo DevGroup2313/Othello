@@ -146,6 +146,26 @@ matches it to the address it was given, so the outlet's flag is still recorded f
    live test in `v2/eval/RESULTS.md`). A difference is not proof of error.
 6. **Send to Stage 2.** The hand-over notes each event's outlet count.
 
+### Headlines in other languages
+
+Every source shows four things together: its headline in English, the original, the original's language, and the outlet's country.
+Only headlines are translated. Nothing else is, for now.
+
+* **Language.** The feed's or GDELT's own word is used when the headline's letters agree with it. Otherwise py3langid (BSD
+  licence) detects it on this computer. Written Chinese is called "Chinese (simplified)" or "Chinese (traditional)", because a headline cannot show
+  whether its writer speaks Mandarin. A headline too short to tell is called "unknown language".
+* **Translation.** MADLAD-400 3B (Google, Apache 2.0) works on this computer's processor. An admin downloads it once in
+  Settings, "Models on this computer" (3.0 GB). It runs as its own program, only while there are new headlines, and never
+  together with the writing model. Until it is downloaded, headlines keep their language and wait.
+* **Country.** It comes from the outlet, never from the language: `v2/stage1/countries.json` holds what Wikidata (CC0)
+  records for each outlet's site. `packaging/make_countries.py` renews it. An outlet that is not listed is "country unknown" until a person
+  types it under Outlet profiles.
+* **Mistakes.** Translations are marked "machine translation". A figure that differs from the original is pointed out, and a person can correct any
+  translation; theirs is then kept.
+
+In a check on 240 real headlines in 20 languages, 227 were given exactly the right language. The other 13 were closely related languages: Serbian, Croatian and
+Bosnian, Indonesian and Malay, and one Hausa headline. The three South Slavic languages are now shown together when written in Latin letters.
+
 Every step works without a model. When no model is chosen, pages are still read and claims can be added and compared
 by hand.
 
@@ -246,16 +266,36 @@ reporter, the outlet becomes the site: "Doe, J. (2026, December 20). *Title*. BB
 date are "n.d." with the day they were saved. These patterns follow APA 7 as far as I know them; please check them
 against the APA's own guidance before relying on them for publication.
 
-## Clavis, built into Othello
+## Clavis Othello, the plugin
 
-Othello starts Clavis itself: there is one download and no separate Clavis app to open. Clavis's code comes from
-DevGroup2313/Clavis-Othello (all of Clavis-Mac, with the additions Othello needs), included as a git submodule at
-`vendor/clavis-othello` and pinned to one commit. Clavis is "All rights reserved"; Othello loads its files and does
-not copy or change them. After cloning Othello, fetch it with:
+**Clavis Othello** is a separate program that comes with Othello. Othello starts it as a plugin, and it also opens by itself.
+Its code comes from DevGroup2313/Clavis-Othello, included as a git submodule at `vendor/clavis-othello` and pinned to one
+commit. The original Clavis repository is not changed. Clavis is "All rights reserved"; its author's permission for this
+work was given on 25 December 2026. After cloning Othello, fetch it with:
 
 ```bash
 git submodule update --init
 ```
+
+**The Clavis tab** stands under the three stages in the sidebar, above Settings. It shows the plugin's own page, and any website
+opened from Othello, in a browser view inside Othello's window (`v2/webtab.py`: WebView2 on Windows, WKWebView on a Mac). It
+has Back, Forward, Reload, an address box that also searches, Copy link and Clavis home. It keeps its sign-ins and
+cookies apart from Othello's own page.
+
+**Links.** Every link in an event opens there. The page gives a link no address of its own, so a browser has nothing to
+follow; it asks Othello, Othello asks the plugin to check the address (`POST /v1/open`), and the tab opens it. A new window
+asked for by a page goes to the same tab. `v2/tests/test_links.py` fails if any page or helper could open another
+browser. Links inside a text exported from Stage 3 are different: that file leaves Othello, so its reader's browser opens them.
+
+**If the plugin crashes or freezes**, Othello goes on. It looks at the plugin every 3 seconds, waits at most 4 seconds for an
+answer, replaces a plugin that ended or stopped answering, and gives up after four starts in five minutes. The tab says
+in plain words what happened. If the plugin is missing, the tab says so.
+
+**Its web search** needs no key. Results from Wikipedia, Marginalia, Mwmbl, the official sites Wikidata records and the news
+reports kept on this computer are put in order of relevance (`src/rank.js` in Clavis-Othello says how). In a test of 14
+searches kept aside until the end (25 December 2026), the page wanted was in the first ten for all 14, and first for 7. When the page
+listed Wikipedia alone, those figures were 5 and 5. The test is small, and the wanted pages were chosen by the builder. The free
+indexes are far smaller than Google's, so some pages will not be found. A Brave Search key can be added in Clavis; it is optional.
 
 The host starts Clavis's research service on 127.0.0.1 with a key made new at every start, written to
 `clavis/service.json` in Othello's data folder (readable by your user only) and handed to the stages. It uses no AI:
@@ -265,6 +305,7 @@ The host starts Clavis's research service on 127.0.0.1 with a key made new at ev
 | news | Other outlets' reports of one event, inside a date window: GDELT's 15-minute files kept on this computer (below), GDELT's search (one request every 5.5 seconds, as GDELT asks), Wikipedia's Current events pages for those days (seven at most, asked in series), and outlets' news sitemaps, only as their robots.txt lists them. Only headlines, links and dates come back. |
 | search | Asks GDELT, Wikipedia, Hacker News and Marginalia, the same open indexes as Clavis's page. |
 | read | Fetches one page if robots.txt allows. Returns its main text, headline, date, authors and cited links; keeps nothing. Refuses local addresses. |
+| open | Checks a link for the Clavis tab: web pages only, nothing on this computer or its network. |
 | browse | Opens a research window for a person, with the Save to Othello panel. |
 
 Clavis names itself with a contact address, as Wikimedia's API rules ask ("Clavis (https://github.com/DevGroup2313/Clavis-Othello; reads pages for a person)"),
@@ -308,8 +349,8 @@ reports from 43 outlets; most were one agency's story printed by many local pape
 
 The research window for X and TikTok opens inside Othello's own window system, so your sign-ins are kept in
 Othello's browser storage, beside the main window's. It is not available when Othello runs in a web browser
-(`--browser`); Stage 2 says so. If the submodule was not fetched, Othello falls back to a separate Clavis app, if one
-is open.
+(`--browser`); Stage 2 says so. If the submodule was not fetched, the Clavis tab says that the plugin is not
+installed, and the stages use a separate Clavis app if one is open.
 
 What was taken from ScrapeGraphAI (MIT licence), after reading its code: the order of the steps (search, fetch, clean,
 split, extract with a model, merge). What was deliberately **not** taken: its `force_scraping` setting (on by default)
@@ -324,12 +365,12 @@ with an Apple chip, an Intel Mac and Windows, whenever this branch changes, and 
 **pre-release** (a test build, as Othello v1's releases are), under its own tag. A new test build is published when `RELEASE` in
 `v2/__init__.py` is raised (for example from `test.1` to `test.2`).
 
-* **Clavis is inside the app.** Its service and research files go in at `clavis-othello/`, where `v2/clavis.py`
-  looks first in a packaged app, with its copyright notice. The modules its service imports are read from its
-  source by the recipe, so none is left out.
+* **Clavis Othello is a second program in the same download.** It shares Othello's libraries, so little is packed twice. On Windows it has its
+  own entry in the Start menu. On a Mac the download also holds `Clavis Othello.app`, for opening it alone. Its files go in at
+  `clavis-othello/`, with its copyright notice, and the build opens its window once to check it.
 * **Each stage is still its own program.** A packaged app has no Python to run `python -m v2.stage1.helper`, so the
   app's own program runs one stage when started with `--stage v2.stage1.helper`
-  (`packaging/othello_v2_app.py`); only Othello's three stages can be started this way.
+  (`packaging/othello_v2_app.py`); only Othello's three stages and its headline translator can be started this way.
 * **The built-in engine** (llama.cpp's llama-server, the same pinned build as v1) is put inside the app after
   PyInstaller. AI models are not inside the app: Settings downloads them once, and models already downloaded by
   Othello v1 are used as they are.
@@ -393,7 +434,7 @@ News. GDELT's files of two hours that day held no article from Reuters or AP eit
 python -m pytest v2/tests
 ```
 
-Sixty-three tests run. One test covers the whole path: real helper programs, the real Clavis service, three stand-in news
+One hundred and two tests run. One test covers the whole path: real helper programs, the real Clavis service, three stand-in news
 sites and a stand-in model. It signs in, goes from collection to the Stage 2 brief, then through Stage 3 (thoughts,
 sources, fact sheet, story, checks, export), and checks the keys, the hand-over files, that no article text is
 stored and that each record names the person. `v2/tests/test_stage3.py` checks the citations, the reference list,
@@ -401,9 +442,10 @@ the writing and citation checks, sources and labels, accounts, and Stage 2's six
 saved by an earlier Othello, each stage's settings and their ranges, that a stage reads only its own, and model files
 a person adds (checked, fingerprinted, run in a stand-in engine from where they are, refused while in use). Others check
 that research adds other outlets found by the news search (one per
-outlet, inside the event's dates) and that the host starts Clavis itself and removes its key file when it stops.
+outlet, inside the event's dates) that the host starts Clavis Othello, starts it again after a crash or a freeze, and removes its key file when it stops. `test_links.py`
+checks that no event link can open another browser, and `test_headlines.py` checks languages, translations and countries.
 Clavis's own tests run inside `vendor/clavis-othello`: `python3 -I tests/t_news.py`, `t_gdelt_files.py`, `t_service.py`,
-`t_research.py` and `t_web_get.py`.
+`t_research.py`, `t_web_get.py` and `t_othello.py`, and `node tests/t_rank.js`.
 
 ## Model tests and default models
 

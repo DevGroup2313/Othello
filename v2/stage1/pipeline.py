@@ -101,10 +101,65 @@ class Stage1:
                 status_text = f"error: {e}"
                 stats["errors"].append({"source": src["name"], "error": str(e)})
             self.db.run("UPDATE sources SET last_status = ?, last_run = ? WHERE id = ?", (status_text, now(), src["id"]))
+        words = self.headlines()
+        stats["translated"] = words["translated"]
         self.record.add("collected", "system", **stats)
         self.db.step("collect", {"new": stats["new"], "seen": stats["seen"], "sources": stats["sources"],
                                  "problems": len(stats["errors"])})
         return stats
+
+    # -------------------------------------------------- headlines in other languages (headlines only, nothing else)
+
+    def headlines(self, event_id: int | None = None) -> dict:
+        """Says which language each new headline is in, and translates those not in English when the translator is on this
+        computer: an event's first, then the newest. A headline is done once. A problem here never stops the step it is in."""
+        out = {"checked": 0, "translated": 0, "waiting": 0, "problem": None}
+        every = ("SELECT a.headline AS text, a.language AS hint, CASE WHEN a.origin = 'feed' THEN 'its feed' ELSE 'its listing' END AS hint_from, "
+                 "(SELECT MAX(event_id) FROM event_articles WHERE article_id = a.id) AS event, a.published_at AS at FROM articles a "
+                 "UNION ALL SELECT title, language, 'GDELT or its listing', event_id, date FROM found_reports WHERE title IS NOT NULL")
+        rows = self.db.all(f"SELECT x.text, MAX(x.hint) AS hint, x.hint_from, h.code FROM ({every}) x LEFT JOIN headlines h ON h.text = x.text "
+                           "WHERE x.text NOT LIKE 'http%' AND (h.text IS NULL OR (h.en IS NULL AND h.note IS NULL AND h.code IS NOT NULL "
+                           "AND h.code != 'en')) " + ("AND x.event = ? " if event_id is not None else "") +
+                           "GROUP BY x.text ORDER BY MAX(x.event) IS NULL, MAX(x.at) DESC", (event_id,) if event_id is not None else ())
+        size = 24
+        for i in range(0, len(rows), size):
+            part = rows[i:i + size]
+            self.progress(i, len(rows), "Headlines in other languages")
+            try:
+                got = self.models.headlines([{"text": r["text"], "hint": r["hint"], "hint_from": r["hint_from"]} for r in part])
+            except Exception as e:       # collecting and research go on without it
+                out["problem"] = str(e)
+                break
+            for r, h in zip(part, got["rows"]):
+                self.db.run("INSERT INTO headlines (text, code, language, language_from, en, en_by, note, at) VALUES (?, ?, ?, ?, ?, ?, ?, ?) "
+                            "ON CONFLICT (text) DO UPDATE SET en = excluded.en, en_by = excluded.en_by, note = excluded.note, at = excluded.at "
+                            "WHERE headlines.en_by IS NULL",
+                            (r["text"], h.get("code"), h["language"], h.get("language_from"), h.get("en"),
+                             "MADLAD-400 3B" if h.get("en") else None, h.get("note"), now()))
+                out["checked"] += 1
+                out["translated"] += bool(h.get("en"))
+                out["waiting"] += h.get("code") not in ("en", None) and not h.get("en") and not h.get("note")
+            if not got.get("ready") and all(r["code"] for r in rows[i + size:]):
+                out["waiting"] += len(rows[i + size:])      # known languages, and no translator on this computer: nothing to ask
+                break
+        return out
+
+    def correct_headline(self, text: str, english: str, by: str) -> dict:
+        """A person's own English for a headline takes the machine's place. An empty one asks the machine again next time."""
+        english = " ".join(str(english or "").split())[:600]
+        if not self.db.one("SELECT 1 FROM headlines WHERE text = ?", (text,)):
+            raise ValueError("That headline is not in the list.")
+        self.db.run("UPDATE headlines SET en = ?, en_by = ?, note = NULL, at = ? WHERE text = ?",
+                    (english or None, by if english else None, now(), text))
+        self.record.add("headline_translation_corrected" if english else "headline_translation_removed", by, headline=text[:200])
+        return {"en": english or None}
+
+    def titled(self, event: dict) -> dict:
+        """An event is named after one of its headlines: in English when there is a translation, the original kept."""
+        h = self.db.one("SELECT * FROM headlines WHERE text = ?", (event["title"],))
+        if h and h["en"]:
+            return {**event, "title": h["en"], "title_original": event["title"], "title_language": h["language"]}
+        return {**event, "title_original": None, "title_language": h["language"] if h else None}
 
     # -------------------------------------------------- events several outlets report
 
@@ -312,6 +367,7 @@ class Stage1:
             out["window"] = {"from": start, "to": end}
         except ServiceError as e:
             out["errors"].append(f"search: {e}")
+        self.headlines(event_id)
         comparison = self.compare(event_id)
         self.db.run("UPDATE events SET researched_at = ? WHERE id = ?", (now(), event_id))
         self.record.add("event_researched", "system", event=event_id, **{k: v for k, v in out.items() if k != "errors"},
@@ -456,8 +512,8 @@ class Stage1:
                 times.append(t)
             key = (t is None, t or datetime.max.replace(tzinfo=timezone.utc))
             if a["outlet"] not in first or key < first[a["outlet"]][0]:
-                first[a["outlet"]] = (key, a.get("outlet_name"))
-        outlets = [{"domain": d, "name": n} for d, (_k, n) in sorted(first.items(), key=lambda kv: kv[1][0])]
+                first[a["outlet"]] = (key, a.get("outlet_name"), a.get("country"))
+        outlets = [{"domain": d, "name": n, "country": c} for d, (_k, n, c) in sorted(first.items(), key=lambda kv: kv[1][0])]
         site = lambda x: str(x or "").lower().removeprefix("www.")
         others = {site(f.get("site")) for f in found if f.get("site")} - {site(d) for d in first}
         iso = lambda t: t.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ") if t else None
@@ -478,11 +534,14 @@ class Stage1:
                                  (e["id"],))
             comp = self.db.one("SELECT result, method FROM comparisons WHERE event_id = ?", (e["id"],))
             found = self.db.all("SELECT site FROM found_reports WHERE event_id = ?", (e["id"],))
-            events.append({"id": e["id"], "title": e["title"], **self.measure(arts, found), "researched_at": e["researched_at"],
+            self.db.dress(arts)
+            named = self.titled(e)
+            events.append({"id": e["id"], "title": named["title"], "title_original": named["title_original"],
+                           "title_language": named["title_language"], **self.measure(arts, found), "researched_at": e["researched_at"],
                            "articles": arts, "claims": claims,
                            "comparison": json.loads(comp["result"]) if comp else None,
                            "compared_by": comp["method"] if comp else None})
-        profiles = [{k: p[k] for k in ("domain", "name", "owner_group", "articles", "events", "first_to_report",
+        profiles = [{k: p[k] for k in ("domain", "name", "owner_group", "country", "country_from", "articles", "events", "first_to_report",
                                        "agreed_points", "outlier_points", "agreement_rate", "wire_credits")}
                     for p in self.profiles()]
         doc = handover_doc("stage1", "events", {"events": events, "outlets": profiles,

@@ -786,35 +786,89 @@ def test_research_adds_other_outlets_found_by_the_news_search(tmp_path):
     assert out["credit"] == "The GDELT Project, https://www.gdeltproject.org/"     # GDELT's terms: credit and link
 
 
-def test_the_host_starts_clavis_itself_and_hands_its_address_to_the_stages(tmp_path):
-    """Clavis is built in: the host starts its service, writes service.json in Othello's own folder, and stops it."""
-    from v2.clavis import BuiltInClavis, clavis_dir
+def _plugin(tmp_path, **kw):
+    from v2.clavis import ClavisPlugin, clavis_dir
     if clavis_dir() is None:
         pytest.skip("Clavis's files are not here (git submodule update --init)")
-    c = BuiltInClavis(tmp_path / "clavis")
+    c = ClavisPlugin(tmp_path / "clavis", **kw)
+    c.WATCH_EVERY, c.ANSWER_WITHIN, c.MISSES = 0.2, 0.5, 2
+    return c
+
+
+def _until(true, seconds=25):
+    end = time.time() + seconds
+    while time.time() < end:
+        if true():
+            return True
+        time.sleep(0.05)
+    return False
+
+
+def test_the_host_starts_clavis_othello_as_its_own_program(tmp_path):
+    """The plugin is a separate process with its own key and folder; it ends with Othello."""
+    c = _plugin(tmp_path)
     info = c.start()
     try:
-        assert info and Path(info["file"]).parent == tmp_path / "clavis" and (Path(info["file"]).stat().st_mode & 0o777) == 0o600
-        req = urllib.request.Request(info["url"] + "/v1/status", headers={"X-Clavis-Key": info["key"]})
-        with urllib.request.build_opener(urllib.request.ProxyHandler({})).open(req, timeout=10) as r:
-            st = json.loads(r.read())
-        assert "news" in st["abilities"] and st["browse"] is False        # no research window until Othello's window opens
-        assert st["gdelt_files"] is None                                  # not asked for here: no downloads in tests
+        assert info and c.proc.pid != os.getpid() and Path(info["file"]).parent == tmp_path / "clavis"
+        assert (Path(info["file"]).stat().st_mode & 0o777) == 0o600
+        st = c.ask("/v1/status")
+        assert {"news", "open"} <= set(st["abilities"]) and st["browse"] is False   # no research window before Othello's opens
+        assert st["gdelt_files"] is None                                            # not asked for here: no downloads in tests
         assert c.browse("https://x.com/search?q=a", {"to": "http://127.0.0.1:1/c"}) is False
-        made = []
-        class Win:
-            def __init__(self): self.events = type("E", (), {"loaded": type("H", (), {"__iadd__": lambda s, f: s})()})()
-            def evaluate_js(self, code): pass
-            def destroy(self): pass
-        fake = type("W", (), {"create_window": staticmethod(lambda title, url, **kw: made.append((title, url, kw)) or Win())})
-        c.attach_window(fake)
-        with urllib.request.build_opener(urllib.request.ProxyHandler({})).open(req, timeout=10) as r:
-            assert json.loads(r.read())["browse"] is True
-        assert c.browse("https://x.com/search?q=a", {"to": "http://127.0.0.1:1/c", "key": "k", "app": "Othello"}) is True
-        assert made[0][0] == "Othello · research for Othello" and made[0][1] == "https://x.com/search?q=a"
+        with pytest.raises(ValueError):
+            c.ask("/v1/open", {"url": "file:///etc/passwd"})                       # web pages only
+        req = urllib.request.Request(info["url"] + "/v1/status", headers={"X-Clavis-Key": "wrong"})
+        with pytest.raises(urllib.error.HTTPError):
+            urllib.request.build_opener(urllib.request.ProxyHandler({})).open(req, timeout=10)
     finally:
         c.stop()
-    assert not Path(info["file"]).exists()
+    assert c.state == "stopped" and not Path(info["file"]).exists()
+
+
+def test_a_killed_plugin_is_started_again_and_a_broken_one_is_left_with_a_message(tmp_path):
+    c = _plugin(tmp_path)
+    assert c.start()
+    try:
+        first = c.proc
+        first.kill()
+        assert _until(lambda: c.restarts == 1 and c.state == "running")
+        assert c.proc.pid != first.pid and c.ask("/v1/status")["service"]
+        c.command = [sys.executable, "-c", "raise SystemExit(7)"]                   # from now on it cannot start at all
+        c.proc.kill()
+        assert _until(lambda: c.state == "stopped" and "left stopped" in c.note)
+        assert "The rest of Othello works as usual" in c.message()
+        with pytest.raises(Exception) as e:
+            c.ask("/v1/status")
+        assert "Clavis Othello" in str(e.value)
+    finally:
+        c.stop()
+
+
+@pytest.mark.skipif(sys.platform.startswith("win"), reason="a program cannot be paused this way on Windows")
+def test_a_frozen_plugin_is_noticed_and_replaced(tmp_path):
+    import signal
+    c = _plugin(tmp_path)
+    assert c.start()
+    try:
+        old = c.proc
+        os.kill(old.pid, signal.SIGSTOP)
+        started = time.time()
+        with pytest.raises(Exception):
+            c.ask("/v1/status", timeout=0.5)
+        assert time.time() - started < 2                                            # Othello never waits long for it
+        assert _until(lambda: c.restarts == 1 and c.state == "running")
+        assert c.proc.pid != old.pid and old.poll() is not None
+    finally:
+        c.stop()
+
+
+def test_a_missing_plugin_gives_a_message_and_no_error(tmp_path, monkeypatch):
+    import v2.clavis as C
+    monkeypatch.setattr(C, "plugin_command", lambda: None)
+    c = C.ClavisPlugin(tmp_path / "clavis")
+    assert c.start() is None and c.state == "missing"
+    assert "not installed" in c.message() and c.home is None
+    c.stop()
 
 
 def test_gdelt_files_follow_the_choice_in_settings(tmp_path):
@@ -848,9 +902,13 @@ def test_the_packaging_recipe_carries_the_pages_and_clavis():
     spec = (ROOT / "packaging" / "othello_v2.spec").read_text()
     for part in ("v2/shell", "v2/common/page", "v2/stage1/page", "v2/stage2/page"):
         assert f'"{part}"' in spec and (ROOT / part).is_dir()
-    for f in ("service.py", "research.py"):
-        assert (ROOT / "vendor" / "clavis-othello" / "platforms" / "desktop" / f).is_file()
-    assert '"clavis-othello/platforms/desktop"' in spec           # where v2/clavis.py looks in a packaged app
+    for f in ("platforms/desktop/service.py", "platforms/desktop/research.py", "platforms/desktop/app.py", "platforms/othello/clavis_othello.py",
+              "platforms/othello/bridge.js", "clavis.html", "sw.js", "app.json"):
+        assert (ROOT / "vendor" / "clavis-othello" / f).is_file() and f.rsplit("/", 1)[-1] in spec
+    from v2.clavis import plugin_command
+    assert 'CLAVIS_NAME = "Clavis Othello"' in spec and "Clavis Othello.exe" in __import__("inspect").getsource(plugin_command)
+    entry = (ROOT / "packaging" / "othello_v2_app.py").read_text()
+    assert '"v2.headlines.worker"' in entry and "countries.json" in spec
     from v2 import RELEASE, __version__
     assert _re.fullmatch(r"\d+\.\d+\.\d+", __version__) and _re.fullmatch(r"[a-z]+\.\d+", RELEASE)
     flow = (ROOT / ".github" / "workflows" / "build-v2.yml").read_text()

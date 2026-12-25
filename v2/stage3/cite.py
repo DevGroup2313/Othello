@@ -171,6 +171,8 @@ def reference(ref: dict, fmt: str = "txt", suffix: str = "") -> str:
             return f"{e(_end(ref['author']))} ({date}). {_em(words_, fmt)} {desc}. {e(site)}. {tail}"
         return f"{_em(words_, fmt)} {desc}. ({date}). {e(site)}. {tail}"
     title = ref.get("title") or "Untitled"
+    if ref.get("title_en"):                 # as APA does: the work's own title, then its English in square brackets
+        title = f"{title} [{ref['title_en']}]"
     author = ref.get("author")
     site = ref.get("site")
     if not author:

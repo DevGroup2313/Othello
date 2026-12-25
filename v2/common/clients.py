@@ -105,6 +105,15 @@ class Models:
             raise ServiceError(out.get("error") or f"the model gateway answered HTTP {status}")
         return out
 
+    def headlines(self, rows: list[dict]) -> dict:
+        """The language of each headline, and its English when the translator is on this computer (Stage 1 only)."""
+        status, _h, raw = self.sb.fetch(self.url + "/api/headlines", data=json.dumps({"rows": rows}).encode(), method="POST",
+                                        headers={"X-Token": self.token, "Content-Type": "application/json"}, timeout=1900)
+        out = json.loads(raw or b"{}")
+        if status >= 400:
+            raise ServiceError(out.get("error") or f"the headline translator answered HTTP {status}")
+        return out
+
     def which(self) -> dict:
         """Which model does each task ("builtin/qwen3-4b-2507", or "none" for by hand), so a page can say so. No keys."""
         return self.info().get("tasks") or {}

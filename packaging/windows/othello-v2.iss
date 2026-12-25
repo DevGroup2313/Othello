@@ -55,6 +55,7 @@ Source: "{#SourceDir}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs 
 
 [Icons]
 Name: "{autoprograms}\Othello v2"; Filename: "{app}\Othello v2.exe"
+Name: "{autoprograms}\Clavis Othello"; Filename: "{app}\Clavis Othello.exe"
 Name: "{autodesktop}\Othello v2"; Filename: "{app}\Othello v2.exe"; Tasks: desktopicon
 
 [Run]

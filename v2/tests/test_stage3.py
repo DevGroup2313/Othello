@@ -366,10 +366,10 @@ def test_each_platform_and_its_author_from_the_address(url, expected):
 
 
 def test_each_platform_opens_its_own_window(tmp_path):
-    from v2.clavis import BuiltInClavis, clavis_dir
+    from v2.clavis import ClavisPlugin, clavis_dir
     if clavis_dir() is None:
         pytest.skip("Clavis's files are not here (git submodule update --init)")
-    c = BuiltInClavis(tmp_path / "clavis")
+    c = ClavisPlugin(tmp_path / "clavis")
     made, closed = [], []
 
     class Win:
@@ -386,8 +386,6 @@ def test_each_platform_opens_its_own_window(tmp_path):
     def create_window(title, url, **kw):
         made.append(title)
         return Win(title)
-    from v2.clavis import _load
-    c.research = _load("othello_clavis_research", clavis_dir() / "platforms" / "desktop" / "research.py")
     c.attach_window(type("W", (), {"create_window": staticmethod(create_window)}))
     cap = lambda p: {"to": "http://127.0.0.1:1/c", "key": "k", "app": "Othello", "platform": p}
     assert c.browse("https://x.com/search?q=a", cap("x")) and c.browse("https://www.youtube.com/results?search_query=a", cap("youtube"))

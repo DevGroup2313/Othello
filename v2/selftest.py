@@ -75,9 +75,25 @@ def selftest(engine_chat: list[str] | None = None, report_path: str | None = Non
             assert c is not None and c.info, "the built-in Clavis did not start"
             status, body = _get(c.info["url"] + "/v1/status", {"X-Clavis-Key": c.info["key"]})
             st = json.loads(body)
-            assert status == 200 and "news" in st.get("abilities", []), f"Clavis's status: {body[:200]!r}"
+            assert status == 200 and {"news", "open"} <= set(st.get("abilities", [])), f"Clavis's status: {body[:200]!r}"
+            assert c.proc.pid != os.getpid() and b"Clavis" in _get(c.home)[1][:4000], "Clavis Othello's page is missing"
+            first = c.proc.pid                       # ended on purpose: Othello answers, and starts it again
+            c.proc.kill()
+            assert _get(url)[0] == 200, "Othello stopped with Clavis Othello"
+            end = time.time() + 60
+            while time.time() < end and not (c.restarts and c.state == "running"):
+                time.sleep(0.2)
+            assert c.state == "running" and c.proc.pid != first, f"Clavis Othello was not started again: {c.state} {c.note}"
+            out["clavis_again"] = "ended on purpose, and started again while Othello went on"
+            said = host.headlines.run([{"text": "Ataque deja 14 muertos en el puerto"}, {"text": "台灣總統大選結果公布"}], translate=False)["rows"]
+            assert [r["code"] for r in said] == ["es", "zh"], f"languages: {said}"
+            out["translator"] = {"languages": [r["language"] for r in said], **host.headlines._ask({"about": True}, 60)[0]}
+            from v2.stage1 import countries
+            assert countries.of("bbc.co.uk") == "United Kingdom", "the table of outlets' countries is missing"
             out["clavis"] = f"service {st.get('service')}, abilities {', '.join(st.get('abilities', []))}"
             # GDELT's 15-minute file reader, on a small made-up file
+            from v2.clavis import _load, clavis_dir
+            service = _load("clavis_selftest_service", clavis_dir() / "platforms" / "desktop" / "service.py")
             cols = [""] * 27
             cols[1], cols[3], cols[4] = "20261223000000", "paper.example", "https://paper.example/a"
             cols[11], cols[25] = "jane doe", "srclc:spa;eng:GT-SPA 1.0"
@@ -85,7 +101,7 @@ def selftest(engine_chat: list[str] | None = None, report_path: str | None = Non
             buf = io.BytesIO()
             with zipfile.ZipFile(buf, "w") as z:
                 z.writestr("x.gkg.csv", "\t".join(cols) + "\n")
-            rows = c.service.parse_gkg(buf.getvalue())
+            rows = service.parse_gkg(buf.getvalue())
             assert rows and rows[0][5] == "spa" and "jane" in rows[0][6], f"GDELT file reader: {rows!r}"
             out["gdelt_reader"] = "reads English and other-language files"
         finally:

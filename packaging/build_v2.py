@@ -92,6 +92,24 @@ def selftest(program: Path, model: list[Path], name: str) -> dict:
     return data
 
 
+def clavis_icons(out: Path) -> None:
+    """Clavis's own seal, in the two forms Windows and a Mac ask for."""
+    from PIL import Image
+    seal = Image.open(ROOT / "vendor" / "clavis-othello" / "icons" / "seal-512.png").convert("RGBA")
+    seal.save(out / "clavis.ico", sizes=[(n, n) for n in (16, 24, 32, 48, 64, 128, 256)])
+    seal.save(out / "clavis.icns")
+
+
+def clavis_window(program: Path, name: str) -> None:
+    """Clavis Othello opened by itself: does its own window show its page, ready to use?"""
+    report = BUILD / f"clavis-window-{name}.json"
+    report.unlink(missing_ok=True)
+    result = subprocess.run([str(program), "--check-window", str(report)], timeout=180)
+    print("Clavis Othello's own window:", report.read_text() if report.exists() else "no report", flush=True)
+    if result.returncode != 0:
+        raise SystemExit("Clavis Othello did not open on its own")
+
+
 def v2_notices(path: Path) -> None:
     """v1's licence list, with Clavis's notice added."""
     notices(path)
@@ -99,7 +117,11 @@ def v2_notices(path: Path) -> None:
     clavis = (ROOT / "vendor" / "clavis-othello" / "README.md").read_text(encoding="utf-8").split("\n\n", 1)[0]
     text += ("\nClavis (built in, at clavis-othello/ inside the app; https://github.com/DevGroup2313/Clavis-Othello):\n"
              + clavis + "\n\nNews data from The GDELT Project (https://www.gdeltproject.org/), whose terms ask for this"
-             " citation and link.\n")
+             " citation and link.\n"
+             "\nOfficial site addresses and outlets' countries from Wikidata (CC0). Site popularity from The Majestic Million"
+             " (https://majestic.com/reports/majestic-million), CC BY 3.0.\n"
+             "\nThe headline translator is downloaded on request from Hugging Face: MADLAD-400 3B, by Google (Apache-2.0),"
+             " converted to CTranslate2 int8 by Nextcloud.\n")
     path.write_text(text, encoding="utf-8")
 
 
@@ -109,6 +131,7 @@ def package_mac(platform: str) -> Path:
         shutil.rmtree(staging)
     staging.mkdir(parents=True)
     run(["ditto", app_dir(platform), staging / f"{NAME}.app"])
+    run(["ditto", DIST / "Clavis Othello.app", staging / "Clavis Othello.app"])
     (staging / "Applications").symlink_to("/Applications")
     dmg = OUT / f"Othello-v2-{label()}-{NAMES[platform]}.dmg"
     make_dmg(NAME, staging, dmg)
@@ -135,7 +158,7 @@ def package_windows(model: list[Path]) -> list[Path]:
     place = Path(os.environ["LOCALAPPDATA"]) / "Programs" / NAME
     run([setup, "/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/TASKS=", "/LOG=" + str(BUILD / "install-v2.log")])
     installed = place / f"{NAME}.exe"
-    if not (installed.exists() and (place / "engine" / "llama-server.exe").exists()
+    if not (installed.exists() and (place / "Clavis Othello.exe").exists() and (place / "engine" / "llama-server.exe").exists()
             and (place / "_internal" / "clavis-othello" / "platforms" / "desktop" / "service.py").exists()):
         raise SystemExit(f"the installer did not put the app, its engine and Clavis in {place}")
     selftest(installed, model, "windows-installed")
@@ -160,6 +183,7 @@ def main() -> None:
             shutil.rmtree(folder)
     OUT.mkdir(parents=True)
     make_icons.main(BUILD / "icons")
+    clavis_icons(BUILD / "icons")
     v2_notices(BUILD / "THIRD_PARTY_NOTICES-v2.txt")
     engine = get_engine.fetch(args.platform, BUILD / "engine" / args.platform, BUILD)
     env = {**os.environ, "OTHELLO_VERSION": __version__, "OTHELLO_BUILD": str(args.build), "OTHELLO_ICONS": str(BUILD / "icons")}
@@ -168,8 +192,13 @@ def main() -> None:
     place_engine(args.platform, engine)
     if args.platform.startswith("windows"):
         place_windows_config(app_program(args.platform))
+        place_windows_config(app_dir(args.platform) / "Clavis Othello.exe")
     model = [] if args.no_model else test_model(BUILD / "test-model")
     selftest(app_program(args.platform), model, args.platform)
+    if args.platform.startswith("windows"):
+        clavis_window(app_dir(args.platform) / "Clavis Othello.exe", args.platform)
+    elif args.platform.startswith("macos"):
+        clavis_window(DIST / "Clavis Othello.app" / "Contents" / "MacOS" / "Clavis Othello", args.platform)
     if args.skip_package:
         return
     if args.platform.startswith("macos"):
