@@ -32,6 +32,8 @@ language and translation of headlines need macOS 14 or later, by their libraries
   internet. The earlier portable copy (v2.0.0-test.1) can fail with "Failed to resolve
   Python.Runtime.Loader.Initialize": right-click the .zip, choose Properties, tick Unblock, press OK, and extract it
   again; or use the installer.
+* Mac: macOS may ask whether Othello v2 may "find devices on local networks". It asked once on GitHub's Intel Mac while a YouTube page was open;
+  the cause is not confirmed. Othello itself does not look for devices, so you can press Don't Allow, unless your models run on another computer in your network.
 
 **First start.**
 
@@ -44,8 +46,8 @@ language and translation of headlines need macOS 14 or later, by their libraries
 * Stage 2: X, TikTok and YouTube open under Social Sources; Instagram, Facebook and Reddit open in a research window from an event. You can sign in there with your own account and look at posts yourself. Othello does not scrape or collect posts on its own.
 * Stage 3: choose an event, note your thoughts, then follow the five steps at the top of the page.
 
-**Not yet tried on a real computer.** GitHub's Windows and Mac machines opened the Clavis tab and a link in it, and ended the
-plugin while Othello went on. The translator's model was tried on Linux only. Signing in to the social media platforms was not tried.
+**Not yet tried on a real computer.** GitHub's Windows and Mac machines opened the Clavis tab and a link in it, opened a
+YouTube page under Stage 2, and ended the plugin while Othello went on. X and TikTok were opened on Linux only. The translator's model was tried on Linux only. Signing in to the social media platforms was not tried.
 A platform may refuse it, and "Sign in with Google" is the likeliest to be refused. On macOS before 14 a sign-in lasts only while Othello is open. "Choose a file…" in Settings was not opened on a Mac or Windows
 computer; typing or pasting the file's path always works. A machine translation can be wrong: read the original where it matters.
 
