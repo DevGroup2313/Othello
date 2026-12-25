@@ -1,5 +1,5 @@
-# Intel Macs only. The newest cryptography and onnxruntime publish no Intel Mac builds, so these
-# two use the newest versions that do (checked on PyPI, 28 November 2026). Every other line
+# Intel Macs only. The newest cryptography, onnxruntime and sentencepiece publish no Intel Mac builds, so these
+# three use the newest versions that do (checked on PyPI, 28 November and 25 December 2026). Every other line
 # must stay the same as requirements.txt (tests/test_packaging.py checks this).
 # Versions Othello was built and tested with (Python 3.11 or newer).
 fastapi==0.165.0
@@ -20,5 +20,5 @@ faster-whisper==1.2.1
 onnxruntime==1.23.2
 # Headlines: which language, and its English (v2/headlines).
 ctranslate2==4.9.1
-sentencepiece==0.2.2   # the last version made for Intel Macs
+sentencepiece==0.2.2
 py3langid==0.4.0

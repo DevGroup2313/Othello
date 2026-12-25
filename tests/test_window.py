@@ -80,7 +80,7 @@ def test_v2_uses_the_browser_when_its_window_cannot_open(tmp_path, monkeypatch):
     class FakeHost:
         stopped = False
 
-        def __init__(self, folder):
+        def __init__(self, folder, clavis_port=0):
             self.host_dir, self.clavis = folder / "host", None
 
         def start(self, port):

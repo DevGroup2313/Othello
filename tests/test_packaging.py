@@ -21,7 +21,7 @@ def pins(path: Path) -> dict[str, str]:
 
 def test_intel_requirements_follow_the_main_list():
     main, intel = pins(ROOT / "requirements.txt"), pins(ROOT / "packaging" / "requirements-macos-intel.txt")
-    allowed = {"cryptography", "onnxruntime"}
+    allowed = {"cryptography", "onnxruntime", "sentencepiece"}
     assert {k: v for k, v in intel.items() if k not in allowed} == {k: v for k, v in main.items() if k not in allowed}
 
 
