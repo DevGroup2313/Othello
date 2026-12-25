@@ -89,8 +89,10 @@ def check_tab(report: str) -> int:
             time.sleep(1)
             out["picture_link"] = picture(Path(report).with_suffix(".link.png"))
             press("News outlets")
-            js("void window.open('https://www.iana.org/','_blank')")
-            step("a new window asked for by the page opens in the tab", until(lambda: shown("iana.org")), host.tab.state)
+            # Othello's own links have no address, so this one is made here: the kind that would leave for another browser.
+            # (On a Mac the window library ignores a window that only a script asks for, so a link is pressed.)
+            js("(()=>{const a=document.createElement('a'); a.href='https://www.iana.org/'; a.target='_blank'; document.body.append(a); a.click(); a.remove();})()")
+            step("a link that asks for another browser opens in the tab", until(lambda: shown("iana.org")), host.tab.state)
             first = host.clavis.proc.pid
             host.clavis.proc.kill()
             press("Settings")
