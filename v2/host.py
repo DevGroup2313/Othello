@@ -49,6 +49,9 @@ STAGES = [
 ]
 # (from, to). Stage 3 gets both earlier hand-overs, read-only, so every reference (articles, posts, videos) is at hand.
 HANDOVERS = [("stage1", "stage2"), ("stage1", "stage3"), ("stage2", "stage3")]
+# (from, its file, to). An event begun from social media: Stage 2 asks for it, Stage 1 creates it and answers with its
+# number. Like the hand-overs, the host copies each file, and no stage writes in another's folder.
+PASSED_ON = [("stage2", "new_events.json", "stage1"), ("stage1", "event_numbers.json", "stage2")]
 TASKS = {
     "extract": "Stage 1: read an article and list its claims",
     "compare": "Stage 1: compare what outlets say about one event",
@@ -419,6 +422,9 @@ class Host:
         self.clavis_port = clavis_port           # its usual address when the app runs; any free one in tests
         from v2.webtab import WebTab
         self.tab = WebTab(self.host_dir / "clavis-tab", log=lambda m: self.record.add("clavis_tab", "system", note=m))
+        from v2.social import SocialViews
+        self.social = SocialViews(self.host_dir / "social", self.social_connectors, self.link_from_window,
+                                  log=lambda m: self.record.add("social_sources", "system", note=m))
         self.link_asked = 0                      # counts links sent to the Clavis tab, so the page knows to show it
         self.builtin_clavis = builtin_clavis and not clavis_service
         self.extra_allow = extra_allow or {}
@@ -510,11 +516,18 @@ class Host:
         @s.route("POST", "/api/settings")
         def save_settings(body, q):
             admin()
+            on_before = self.gateway.profile()["stages"]["stage2"]["platforms"]
             prof = self.gateway.save_profile(body)
             for provider, key in (body.get("keys") or {}).items():
                 if provider in ("anthropic", "openai_compat"):
                     self.keys.set(provider, str(key or ""))
                     self.record.add("key_changed", "person", provider=provider, set=bool(key))
+            on = prof["stages"]["stage2"]["platforms"]
+            for k, name in stage_settings.PLATFORM_NAMES.items():
+                if (k in on) != (k in on_before):
+                    self.record.add("connector_switched_" + ("on" if k in on else "off"), "person", platform=name)
+                    if k not in on:
+                        self.social.close(k)
             changed = {k: body[k] for k in ("pipeline", "models", "connections") if body.get(k)}
             if body.get("stages"):
                 changed["stages"] = {sid: prof["stages"][sid] for sid in body["stages"]}
@@ -721,6 +734,15 @@ class Host:
             except TypeError:
                 raise ValueError("a place is four numbers")
 
+        @s.route("POST", "/api/social/place")
+        def social_place(body, q):
+            """Where Stage 2's page keeps room for a platform's view, in Othello's own page's pixels. Only one is shown."""
+            try:
+                self.social.place(str(body.get("platform") or "") or None, *(body.get(k) or 0 for k in ("x", "y", "w", "h")),
+                                  ratio=body.get("ratio") or 1, visible=bool(body.get("visible")))
+            except TypeError:
+                raise ValueError("a place is four numbers")
+
         @s.route("POST", "/api/clavis/restart")
         def clavis_restart(body, q):
             if self.clavis is None:
@@ -766,6 +788,30 @@ class Host:
             """A stage's own settings (v2/common/settings.py). Each stage sees only its own."""
             return {"settings": self.gateway.profile()["stages"].get(stage_of(headers), {})}
 
+        @g.route("POST", "/api/social", open_route=True)
+        def social(body, q, headers):
+            """Stage 2's page works the platforms' views through here; no other stage may. What a view shows is never
+            sent on by itself: "read" is asked only when the person presses Save to Othello."""
+            if stage_of(headers) != "stage2":
+                raise ApiError(403, "only Stage 2 uses Social Sources")
+            if not self.user and self.require_sign_in:
+                raise PermissionError("Sign in to Othello first.")
+            what, platform = body.get("what"), str(body.get("platform") or "")
+            if what == "state":
+                return self.social.state(platform or None)
+            if platform not in self.gateway.profile()["stages"]["stage2"]["platforms"] and what != "forget":
+                raise ValueError("An admin has switched this platform off in Settings (2 · Social media).")
+            if what == "open":
+                return self.social.open(platform, str(body.get("url") or "") or None)
+            if what == "do":
+                self.social.act(platform, str(body.get("act") or ""))
+                return self.social.state(platform)
+            if what == "read":
+                return self.social.read(platform)
+            if what == "forget":
+                return self.social.forget(platform)
+            raise ValueError("unknown action")
+
         @g.route("POST", "/api/models/chat", open_route=True)
         def chat(body, q, headers):
             sid = stage_of(headers)
@@ -802,6 +848,7 @@ class Host:
             self.record.add("signed_out", self.user["username"])
         self.user = None
         self.tab.place(0, 0, 0, 0, visible=False)
+        self.social.close_all()
         for sid in self.stage_info:
             self.tell(sid)
 
@@ -813,6 +860,9 @@ class Host:
         if c is None or c.state != "running":
             raise ServiceError(c.message() if c else NO_CLAVIS)
         return c
+
+    def social_connectors(self) -> list[dict]:
+        return self.clavis_running().ask("/v1/social/platforms", {}, timeout=4)["platforms"]
 
     def open_in_clavis(self, url: str) -> dict:
         """Every link a person presses in Othello comes here. Clavis checks it, and its tab opens it; no other browser
@@ -842,10 +892,11 @@ class Host:
         self.record.person = lambda: f"{self.user['name']} ({self.user['username']})" if self.user else None
 
     def attach_window(self, window) -> None:
-        """Othello's own window is about to open: the Clavis tab gets its browser view in it, and a link the window
+        """Othello's own window is about to open: the Clavis tab and Social Sources get their views in it, and a link the window
         would have given to the computer's own browser comes to that tab instead."""
         from v2.webtab import keep_links_inside
         self.tab.attach(window)
+        self.social.attach(window)
 
         def keep():
             keep_links_inside(self.link_from_window)     # returns nothing: pywebview reads what an event's reader returns
@@ -951,19 +1002,26 @@ class Host:
             return "127.0.0.1:42072"   # Clavis's usual address, allowed even before Clavis is opened
 
     def _copy_handovers(self) -> None:
-        seen: dict[tuple[str, str], float] = {}
+        jobs = [(src, "handover.json", dst, f"{src}.json") for src, dst in HANDOVERS]
+        jobs += [(src, name, dst, name) for src, name, dst in PASSED_ON]
+        seen: dict[tuple, float] = {}
         while not self._stop.is_set():
-            for src, dst in HANDOVERS:
-                f = self.data / src / "outbox" / "handover.json"
-                if f.exists() and f.stat().st_mtime != seen.get((src, dst)):
-                    target = self.data / dst / "inbox" / f"{src}.json"
+            for src, name, dst, as_name in jobs:
+                f, key = self.data / src / "outbox" / name, (src, name, dst)
+                try:
+                    if not f.exists() or f.stat().st_mtime == seen.get(key):
+                        continue
+                    at = f.stat().st_mtime
+                    target = self.data / dst / "inbox" / as_name
                     target.parent.mkdir(parents=True, exist_ok=True)
                     if target.exists():
                         target.chmod(0o644)
                     shutil.copyfile(f, target)
                     target.chmod(0o444)   # read-only for the receiving stage
-                    seen[(src, dst)] = f.stat().st_mtime
-                    self.record.add("handover_copied", "system", source=src, to=dst)
+                except OSError:           # the file is being written or read just now: the next look copies it
+                    continue
+                seen[key] = at
+                self.record.add("handover_copied", "system", source=src, to=dst, **({} if name == "handover.json" else {"file": name}))
             self._stop.wait(1.0)
 
     def stop(self) -> None:
@@ -976,6 +1034,7 @@ class Host:
             except subprocess.TimeoutExpired:
                 p.kill()
         self.gateway.close()
+        self.social.stop()
         if self.clavis is not None:
             self.clavis.stop()
 

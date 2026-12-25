@@ -69,6 +69,10 @@ class Clavis:
     def status(self) -> dict:
         return self._call("/v1/status")
 
+    def social(self, what: str, body: dict | None = None) -> dict:
+        """Othello Social's connectors: "platforms", "search" (an address, never results) or "post" (one post's facts)."""
+        return self._call("/v1/social/" + what, body or {}, timeout=15)
+
     def search(self, q: str, sources: list[str] | None = None, n: int = 10) -> dict:
         return self._call("/v1/search", {"q": q, "sources": sources, "max": n}, timeout=120)
 
@@ -112,6 +116,15 @@ class Models:
         out = json.loads(raw or b"{}")
         if status >= 400:
             raise ServiceError(out.get("error") or f"the headline translator answered HTTP {status}")
+        return out
+
+    def social(self, what: str, platform: str = "", **more) -> dict:
+        """The platforms' own pages in Othello's window (Stage 2 only): open, do, state, read or forget."""
+        status, _h, raw = self.sb.fetch(self.url + "/api/social", data=json.dumps({"what": what, "platform": platform, **more}).encode(),
+                                        method="POST", headers={"X-Token": self.token, "Content-Type": "application/json"}, timeout=30)
+        out = json.loads(raw or b"{}")
+        if status >= 400:
+            raise ServiceError(out.get("error") or f"Othello's window answered HTTP {status}")
         return out
 
     def which(self) -> dict:

@@ -39,7 +39,7 @@ jobs:
       - name: Clavis's tests (no network)
         run: |
           set -eo pipefail
-          for t in t_gdelt_files t_news t_service t_research t_web_get t_othello; do
+          for t in t_gdelt_files t_news t_service t_research t_web_get t_othello t_social; do
             python -I vendor/clavis-othello/tests/$t.py | tail -1
           done
           node vendor/clavis-othello/tests/t_rank.js | tail -1

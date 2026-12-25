@@ -101,7 +101,7 @@ def test_the_brief_keeps_authors_and_links_and_drops_invented_post_numbers(tmp_p
     s2 = Stage2(sb, Record(sb.path("data", "record.jsonl")), models)
     s2.add_capture({"url": "https://x.com/harbourwatch/status/1", "selected": "No alert came until the water was in", "event_id": 1}, "a person")
     assert s2.add_capture({"url": "https://x.com/harbourwatch/status/1", "selected": "No alert came until the water was in",
-                           "event_id": 1}, "a person") == {"duplicate": True}
+                           "event_id": 1}, "a person")["duplicate"] is True and len(s2.captures(1)) == 1
     b = s2.brief(1)
     reading = s2.captures(1)[0]["reading"]
     assert reading["links_to_news"] == [{"claim": 2, "relation": "supports", "news": "The warning came late", "outlet": "b.example"}]
@@ -367,15 +367,15 @@ def test_the_whole_path_through_sandboxed_helpers_and_clavis(tmp_path, monkeypat
         assert st2["events"][0]["outlet_count"] == 3 and st2["events"][0]["last_seen"]   # Stage 1's measure reaches Stage 2
         assert [o["name"] for o in st2["events"][0]["outlets"]] == ["Gazette", "Courier", "Herald"]
         assert st2["names"]["127.0.0.3"] == "Herald"   # Stage 2 names outlets as Stage 1 does
-        assert call(s2, "/api/browse", {"event_id": ev["id"], "site": "x", "words": "harbour storm"}, token=t2)[1]["opened"] is True
+        assert call(s2, "/api/browse", {"event_id": ev["id"], "site": "reddit", "words": "harbour storm"}, token=t2)[1]["opened"] is True
         url, cap = opened[-1]
-        assert url == "https://x.com/search?q=harbour%20storm&f=live"        # X's own search, for the person to use
+        assert url == "https://www.reddit.com/search/?q=harbour%20storm&sort=new"        # Reddit's own search, for the person to use
         assert cap["to"].startswith("http://127.0.0.1:") and cap["to"].endswith("/api/capture") and cap["key"]
         # Settings chooses which platforms step 2 shows; one turned off is refused, and its posts can still be added by link
         host.gateway.save_profile({"stages": {"stage2": {"platforms": ["x", "youtube"]}}})
         assert call(s2, "/api/state", token=t2)[1]["platforms"] == [["x", "X"], ["youtube", "YouTube"]]
-        code, refused = call(s2, "/api/browse", {"event_id": ev["id"], "site": "tiktok", "words": "harbour"}, token=t2)
-        assert code == 400 and "turned off TikTok" in refused["error"]
+        code, refused = call(s2, "/api/social/open", {"platform": "tiktok", "words": "harbour"}, token=t2)
+        assert code == 400 and "switched TikTok off" in refused["error"]
         host.gateway.save_profile({"stages": {"stage2": {"platforms": list(PLATFORM_NAMES)}}})
         # what Clavis's Save panel sends when the person presses Save (the panel's own call, CaptureBridge.capture)
         assert call(s2, "/api/capture", {"url": "https://x.com/harbourwatch/status/7", "selected": "Water up to the windows",
@@ -390,7 +390,7 @@ def test_the_whole_path_through_sandboxed_helpers_and_clavis(tmp_path, monkeypat
         b = call(s2, "/api/events", token=t2)[1]["events"][0]["brief"]
         assert [p["author"] for p in b["posts"]] == ["@harbourwatch", "@quaywatch"] and b["notable_posts"][0]["post"] == 1
         assert b["posts"][0]["saved_by"] == "Sam Writer (sam), in the research window" and b["posts"][1]["saved_by"] == "Sam Writer (sam), by hand"
-        assert cap["platform"] == "x"     # X's own research window: each platform has its own
+        assert cap["platform"] == "reddit"     # Reddit's own research window: each platform has its own
         reading = call(s2, "/api/events", token=t2)[1]["events"][0]["captures"][0]["reading"]
         assert reading["links_to_news"][0]["relation"] == "contradicts"
 

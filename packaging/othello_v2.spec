@@ -24,7 +24,10 @@ BUILD = os.environ.get("OTHELLO_BUILD", "0")
 CLAVIS = ROOT / "vendor" / "clavis-othello"
 CLAVIS_NAME = "Clavis Othello"
 CLAVIS_CODE = [CLAVIS / "platforms" / "desktop" / f for f in ("service.py", "research.py", "app.py")] \
-    + [CLAVIS / "platforms" / "othello" / "clavis_othello.py"]
+    + [CLAVIS / "platforms" / "othello" / "clavis_othello.py"] \
+    + sorted((CLAVIS / "platforms" / "othello" / "social").glob("*.py"))      # the connectors, read from this folder
+if len(CLAVIS_CODE) < 8:
+    raise SystemExit("Clavis Othello's social connectors are missing: run  git submodule update --init  first")
 CLAVIS_FILES = CLAVIS_CODE + [CLAVIS / f for f in ("platforms/othello/bridge.js", "clavis.html", "sw.js", "app.json",
                                                   "icons/seal-32.png", "icons/seal-192.png", "README.md")]
 for f in CLAVIS_FILES:

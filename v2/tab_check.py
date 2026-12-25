@@ -93,6 +93,24 @@ def check_tab(report: str) -> int:
             # (On a Mac the window library ignores a window that only a script asks for, so a link is pressed.)
             js("(()=>{const a=document.createElement('a'); a.href='https://www.iana.org/'; a.target='_blank'; document.body.append(a); a.click(); a.remove();})()")
             step("a link that asks for another browser opens in the tab", until(lambda: shown("iana.org")), host.tab.state)
+            # Othello Social: a view of its own, with nobody signed in to any platform
+            social = lambda: (host.social.state("youtube")["views"]["youtube"]) if host.social else {}
+            on_screen = lambda: (host.social.tabs["youtube"].place_ or {}) if host.social and "youtube" in host.social.tabs else {}
+            step("the social connectors are ready", until(lambda: {"x", "tiktok", "youtube"} <= {c["id"] for c in host.social_connectors() if c.get("ready")}))
+            press("Social media")
+            time.sleep(1)
+            host.social.open("youtube", "https://www.youtube.com/watch?v=jNQXAC9IVRw")
+            host.social.place("youtube", 300, 150, 700, 500, 1, True)
+            step("YouTube opens in a view of its own", until(lambda: "jNQXAC9IVRw" in (social().get("url") or "") and not social().get("loading")), social())
+            step("the page can be asked for its address and title", (until(lambda: host.social.read("youtube")) or {}).get("url"), host.social.state("youtube"))
+            time.sleep(2)
+            out["picture_social"] = picture(Path(report).with_suffix(".social.png"))
+            step("the Clavis tab keeps a page of its own", "iana.org" in (host.tab.state.get("url") or ""), host.tab.state)
+            # the view was laid out from here and not by Stage 2's page, so Othello's page is asked to hide it
+            js("void api('/api/social/place', {visible: false})")
+            step("Othello's page can hide the social view", until(lambda: on_screen().get("visible") is False), on_screen())
+            gone = host.social.forget("youtube")
+            step("the sign-in's folder can be forgotten", gone.get("forgotten") == "youtube" and not social().get("open"), gone)
             first = host.clavis.proc.pid
             host.clavis.proc.kill()
             press("Settings")

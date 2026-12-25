@@ -1,13 +1,16 @@
-"""The Clavis tab's browser view: a second web view inside Othello's own window.
+"""The browser views inside Othello's own window: the Clavis tab's, and one for each platform in Social Sources.
 
-Most news sites refuse to be shown inside another page's frame, so the tab cannot be a frame in Othello's page. It is a
-web view of its own, laid over the place the page keeps for it: Microsoft Edge's (WebView2) on Windows, WebKit's on a
+Most news and social sites refuse to be shown inside another page's frame, so a view cannot be a frame in Othello's page.
+It is a web view of its own, laid over the place the page keeps for it: Microsoft Edge's (WebView2) on Windows, WebKit's on a
 Mac, and Qt's on Linux. The page tells the host where that place is (in its own pixels) and when the tab is hidden.
 
 - Nothing in it can reach Othello: it has no bridge to Python, its own storage, and its own browser processes, so a web
   page that crashes takes down that page and not Othello's window.
-- Nothing in it opens another browser. A link that asks for a new window opens in the same view. Addresses that are not
-  web pages (mailto:, app links) are refused and reported.
+- Nothing in it opens another browser. A link that asks for a new window opens in the same view, or, from a platform's
+  view to another website, in the Clavis tab. Addresses that are not web pages (mailto:, app links) are refused and
+  reported.
+- A platform's view (v2/social.py) also falls silent and rests while it is hidden, can be closed to give its memory
+  back, and gives its address, title and selected words when the person presses Save. The Clavis tab does none of this.
 - Outside links pressed in Othello's own window are sent here too: pywebview hands those to Python's `webbrowser`, and
   keep_links_inside() puts this tab in its place, for Othello's window only.
 
@@ -24,6 +27,9 @@ from typing import Callable
 
 SAFE = ("http", "https")
 INSIDE = SAFE + ("about", "blob", "data")     # what a page may load in itself
+# The only two scripts Othello ever runs in a platform's page: one as the page is hidden, one as the person saves.
+PAUSE = "document.querySelectorAll('video,audio').forEach(function (m) { try { m.pause(); } catch (e) {} });"
+SELECTED = "String(window.getSelection ? window.getSelection() : '')"
 
 
 def web_address(url) -> bool:
@@ -35,8 +41,13 @@ def web_address(url) -> bool:
 
 
 class WebTab:
-    """What the host uses. Without a native view (Othello in a web browser, or a window system not known here),
+    """One view, as the host uses it. Without a native view (Othello in a web browser, or a window system not known here),
     `native` is False and the Clavis tab shows a page's text instead."""
+
+    called = "the Clavis tab"                    # how the record names it
+    profile = "clavis-tab"                       # its storage's name on Linux
+    store = "6E9C2B0A-5C7B-4E0B-9C1E-0C1A715A0002"   # and on a Mac
+    rests = False                                # silent and at rest while hidden (a platform's view)
 
     def __init__(self, storage: Path, log: Callable[[str], None] | None = None):
         self.storage = Path(storage)
@@ -68,12 +79,12 @@ class WebTab:
                 fn(self.view)
             except Exception as e:           # the tab may fail; Othello's window may not
                 self.problem = f"{type(e).__name__}: {e}"
-                self.log(f"the Clavis tab's browser view failed: {self.problem}")
+                self.log(f"{self.called}'s browser view failed: {self.problem}")
         try:
             backend().on_window_thread(self.window, work)
         except Exception as e:
             self.problem = f"{type(e).__name__}: {e}"
-            self.log(f"the Clavis tab's browser view could not be reached: {self.problem}")
+            self.log(f"{self.called}'s browser view could not be reached: {self.problem}")
 
     def place(self, x, y, w, h, ratio=1.0, visible=True) -> None:
         nums = [max(-20000.0, min(20000.0, float(v))) for v in (x, y, w, h)]
@@ -98,10 +109,61 @@ class WebTab:
 
     def crashed(self, what: str = "This page stopped working.") -> None:
         self.state.update(loading=False, error=what + " Othello is not affected. Press Reload to open it again.")
-        self.log("the Clavis tab: a page's own process ended")
+        self.log(f"{self.called}: a page's own process ended")
 
     def refused(self, url: str) -> None:
-        self.log("the Clavis tab did not open an address that is not a web page: " + str(url)[:80].split("?")[0])
+        self.log(f"{self.called} did not open an address that is not a web page: " + str(url)[:80].split("?")[0])
+
+    # ---------------- links to other places. The Clavis tab keeps them all; a platform's view sends other sites away.
+
+    def leaves(self, url: str) -> bool:
+        return False
+
+    def send_away(self, url: str) -> None:
+        pass
+
+    def new_window(self, url: str) -> str | None:
+        """A page asked for a new window. Returns the address to open in this view, or None when it opens elsewhere."""
+        if not web_address(url):
+            return None
+        if self.leaves(url):
+            self.send_away(url)
+            return None
+        return url
+
+    # ---------------- reading and closing (a platform's view only)
+
+    def read(self, wait: float = 5.0) -> dict:
+        """The address, the title and the words the person selected: read once, when they press Save, and not before."""
+        if self.view is None or not self.native:
+            raise ValueError("There is no page open to save from.")
+        got, ready = {}, threading.Event()
+
+        def done(selected) -> None:
+            got.update(url=self.state["url"], title=self.state["title"], selected=str(selected or "")[:8000])
+            ready.set()
+        self._run(lambda v: v.selected(done))
+        if not ready.wait(wait):
+            raise ValueError("The page did not answer. Press Reload, or add the post by hand.")
+        return got
+
+    def close(self) -> None:
+        """Gives the view's memory back. What it kept on disk, such as a sign-in, stays."""
+        view, self.view = self.view, None
+        if view is None:
+            return
+        self.state.update(loading=False, back=False, forward=False)
+        self.place_["visible"] = False
+
+        def work():
+            try:
+                view.close()
+            except Exception as e:
+                self.log(f"{self.called}'s browser view did not close cleanly: {type(e).__name__}: {e}")
+        try:
+            backend().on_window_thread(self.window, work)
+        except Exception as e:
+            self.log(f"{self.called}'s browser view could not be closed: {type(e).__name__}: {e}")
 
     def screenshot_ready(self) -> bool:
         return self.view is not None
@@ -142,19 +204,29 @@ class QtView:
                 if url.scheme().lower() not in INSIDE:
                     tab.refused(url.toString())
                     return False
+                if main and kind == QWebEnginePage.NavigationType.NavigationTypeLinkClicked and tab.leaves(url.toString()):
+                    tab.send_away(url.toString())
+                    return False
                 return True
         parent = tab.window.native
-        self.profile = QWebEngineProfile("clavis-tab", parent)
+        self.profile = QWebEngineProfile(tab.profile, parent)
         self.profile.setPersistentStoragePath(str(tab.storage))
+        if tab.rests:
+            self.profile.setCachePath(str(tab.storage / "cache"))    # so that forgetting a platform forgets this too
         self.v = QWebEngineView(parent)
-        page = Page(self.profile, self.v)
+        page = self.page = Page(self.profile, self.v)
         self.v.setPage(page)
-        page.newWindowRequested.connect(lambda r: self.load(r.requestedUrl().toString()) if web_address(r.requestedUrl().toString()) else None)
+        page.newWindowRequested.connect(self._new_window)
         page.renderProcessTerminated.connect(lambda *_: tab.crashed())
         self.v.loadStarted.connect(lambda: (tab.state.update(loading=True, error=None), self._now()))
         self.v.loadFinished.connect(lambda ok: (tab.state.update(loading=False), self._now()))
         self.v.urlChanged.connect(lambda u: self._now())
         self.v.titleChanged.connect(lambda t: self._now())
+
+    def _new_window(self, request) -> None:
+        url = self.tab.new_window(request.requestedUrl().toString())
+        if url:
+            self.load(url)
 
     def _now(self) -> None:
         h = self.v.history()
@@ -163,12 +235,37 @@ class QtView:
     def place(self, p: dict) -> None:
         z = p["ratio"] / (self.v.devicePixelRatioF() or 1)
         self.v.setGeometry(round(p["x"] * z), round(p["y"] * z), round(p["w"] * z), round(p["h"] * z))
+        if self.tab.rests and p["visible"] != self.v.isVisible():
+            self._rest(not p["visible"])
         self.v.setVisible(p["visible"])
         if p["visible"]:
             self.v.raise_()
 
     def load(self, url: str) -> None:
         self.v.load(self.QUrl(url))
+
+    def _rest(self, rest: bool) -> None:
+        from qtpy.QtWebEngineCore import QWebEnginePage
+        states = QWebEnginePage.LifecycleState
+        self.page.setAudioMuted(rest)
+        if not rest:
+            return self.page.setLifecycleState(states.Active)
+
+        def paused(_):
+            if self.tab.view is self and not self.v.isVisible():
+                self.page.setLifecycleState(states.Frozen)
+        self.page.runJavaScript(PAUSE, paused)
+
+    def selected(self, done) -> None:
+        self._now()
+        done(self.page.selectedText())
+
+    def close(self) -> None:
+        self.v.hide()
+        self.page.setAudioMuted(True)
+        self.page.destroyed.connect(self.profile.deleteLater)       # Qt asks that a page ends before its profile
+        self.page.deleteLater()
+        self.v.deleteLater()
 
     def back(self): self.v.back()
     def forward(self): self.v.forward()
@@ -207,7 +304,7 @@ class EdgeView:
     def _ready(self, sender, args) -> None:
         if not args.IsSuccess:
             self.tab.problem = "Microsoft Edge WebView2 did not start: " + str(args.InitializationException)[:200]
-            self.tab.log("the Clavis tab: " + self.tab.problem)
+            self.tab.log(f"{self.tab.called}: {self.tab.problem}")
             return
         core = self.v.CoreWebView2
         core.Settings.AreDevToolsEnabled = False
@@ -220,15 +317,23 @@ class EdgeView:
             core.LaunchingExternalUriScheme += self._outside
         except AttributeError:                      # an older WebView2: NavigationStarting still refuses them
             pass
+        if self.tab.rests:
+            try:
+                core.DownloadStarting += self._no_download      # Othello never downloads a video
+            except AttributeError:
+                pass
         if self.wanted:
             url, self.wanted = self.wanted, None
             core.Navigate(url)
 
     def _new_window(self, sender, args) -> None:
         args.Handled = True
-        url = str(args.Uri)
-        if web_address(url):
+        url = self.tab.new_window(str(args.Uri))
+        if url:
             self.load(url)
+
+    def _no_download(self, sender, args) -> None:
+        args.Cancel = True
 
     def _outside(self, sender, args) -> None:
         args.Cancel = True
@@ -239,6 +344,10 @@ class EdgeView:
         if urllib.parse.urlsplit(url).scheme.lower() not in INSIDE:
             args.Cancel = True
             self.tab.refused(url)
+            return
+        if args.IsUserInitiated and not args.IsRedirected and self.tab.leaves(url):
+            args.Cancel = True
+            self.tab.send_away(url)
             return
         self.tab.state.update(loading=True, error=None)
 
@@ -256,15 +365,48 @@ class EdgeView:
     def place(self, p: dict) -> None:
         r = p["ratio"]                               # Windows Forms counts the screen's own pixels
         self.v.Bounds = self.Rectangle(round(p["x"] * r), round(p["y"] * r), round(p["w"] * r), round(p["h"] * r))
+        changed = bool(self.v.Visible) != p["visible"]
         self.v.Visible = p["visible"]
         if p["visible"]:
             self.v.BringToFront()
+        if self.tab.rests and changed and self.v.CoreWebView2 is not None:
+            self._rest(not p["visible"])
+
+    def _rest(self, rest: bool) -> None:
+        core = self.v.CoreWebView2
+        core.IsMuted = rest
+        try:
+            if rest:
+                core.ExecuteScriptAsync(PAUSE)
+                core.TrySuspendAsync()
+            else:
+                core.Resume()
+        except Exception as e:                       # it is silent all the same; only its rest is not complete
+            self.tab.log(f"{self.tab.called}: Edge did not change its rest ({type(e).__name__})")
 
     def load(self, url: str) -> None:
         if self.v.CoreWebView2 is None:
             self.wanted = url
         else:
             self.v.CoreWebView2.Navigate(url)
+
+    def selected(self, done) -> None:
+        import json
+        from System import Action, String
+        from System.Threading.Tasks import Task, TaskScheduler
+        self._now()
+
+        def came(task):
+            try:
+                done(json.loads(str(task.Result)))
+            except Exception:                    # the page is between two addresses: there are no words to read
+                done("")
+        self.v.CoreWebView2.ExecuteScriptAsync(SELECTED).ContinueWith(Action[Task[String]](came), TaskScheduler.FromCurrentSynchronizationContext())
+
+    def close(self) -> None:
+        self.v.Visible = False
+        self.form.Controls.Remove(self.v)
+        self.v.Dispose()
 
     def back(self): self.v.GoBack()
     def forward(self): self.v.GoForward()
@@ -314,12 +456,15 @@ class MacView:
                     if url and urllib.parse.urlsplit(url).scheme.lower() not in INSIDE:
                         self.owner.tab.refused(url)
                         decide(WebKit.WKNavigationActionPolicyCancel)
+                    elif (action.navigationType() == WebKit.WKNavigationTypeLinkActivated and action.targetFrame() is not None
+                            and action.targetFrame().isMainFrame() and self.owner.tab.leaves(url)):
+                        self.owner.tab.send_away(url)
+                        decide(WebKit.WKNavigationActionPolicyCancel)
                     else:
                         decide(WebKit.WKNavigationActionPolicyAllow)
 
                 def webView_createWebViewWithConfiguration_forNavigationAction_windowFeatures_(self, view, config, action, features):
-                    url = str(action.request().URL().absoluteString() or "")
-                    if web_address(url):
+                    if self.owner.tab.new_window(str(action.request().URL().absoluteString() or "")):
                         view.loadRequest_(action.request())      # a new window opens in the same view
                     return None
             cls._delegate_class = OthelloClavisTabDelegate
@@ -334,10 +479,12 @@ class MacView:
         self.host = BrowserView.instances[tab.window.uid].webview
         config = WebKit.WKWebViewConfiguration.alloc().init()
         try:                                          # a store of its own (macOS 14 and later); otherwise the app's
-            uid = Foundation.NSUUID.alloc().initWithUUIDString_("6E9C2B0A-5C7B-4E0B-9C1E-0C1A715A0002")
+            uid = Foundation.NSUUID.alloc().initWithUUIDString_(tab.store)
             config.setWebsiteDataStore_(WebKit.WKWebsiteDataStore.dataStoreForIdentifier_(uid))
         except AttributeError:
-            pass
+            if tab.rests:                             # a platform's sign-in is never put in the app's shared store
+                config.setWebsiteDataStore_(WebKit.WKWebsiteDataStore.nonPersistentDataStore())
+                tab.keeps_sign_in = False
         self.v = WebKit.WKWebView.alloc().initWithFrame_configuration_(AppKit.NSMakeRect(0, 0, 10, 10), config)
         self.delegate = self._delegate().alloc().init()
         self.delegate.owner = self
@@ -362,6 +509,8 @@ class MacView:
         whole = self.host.bounds().size.height
         y = p["y"] if self.host.isFlipped() else whole - p["y"] - p["h"]
         self.v.setFrame_(self.AppKit.NSMakeRect(p["x"], y, p["w"], p["h"]))
+        if self.tab.rests and bool(self.v.isHidden()) == p["visible"]:
+            self.v.setAllMediaPlaybackSuspended_completionHandler_(not p["visible"], None)      # macOS 12 and later
         self.v.setHidden_(not p["visible"])
 
     def load(self, url: str) -> None:
@@ -370,6 +519,17 @@ class MacView:
             self.tab.state.update(loading=False, error="This address could not be read.")
             return
         self.v.loadRequest_(self.Foundation.NSURLRequest.requestWithURL_(u))
+
+    def selected(self, done) -> None:
+        self._now()
+        self.v.evaluateJavaScript_completionHandler_(SELECTED, lambda result, error: done(result if error is None else ""))
+
+    def close(self) -> None:
+        self.v.stopLoading()
+        self.v.setNavigationDelegate_(None)
+        self.v.setUIDelegate_(None)
+        self.v.removeFromSuperview()
+        self.v = None
 
     def back(self): self.v.goBack()
     def forward(self): self.v.goForward()

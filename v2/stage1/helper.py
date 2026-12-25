@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import sys
+import threading
 import urllib.parse
 from pathlib import Path
 
@@ -22,6 +23,8 @@ def build(argv=None):
     for src in db.all("SELECT url, feed_url FROM sources WHERE kind = 'rss'"):   # sites added earlier, and their feeds, stay reachable
         sb.allow_host(src["url"])
         sb.allow_host(src["feed_url"])
+
+    threading.Thread(target=s1.watch_social_events, name="events-from-social", daemon=True).start()
 
     @app.route("GET", "/api/state")
     def state(body, q):
@@ -152,10 +155,11 @@ def build(argv=None):
                            "AS read_status FROM found_reports f WHERE f.event_id = ? ORDER BY f.article_id IS NULL, f.id", (e["id"],))
             db.dress(arts)
             db.dress(found, text="title", site="site")
+            e["social_posts"] = _json.loads(e["social_posts"]) if e["social_posts"] else []
             out.append({**s1.titled(e), **s1.measure(arts, found), "articles": arts, "claims": claims, "flags": flags, "found": found,
                         "comparison": _json.loads(comp["result"]) if comp else None, "compared_by": comp["method"] if comp else None})
         # newest first, by each story's latest report (an event with no dated article goes last)
-        out.sort(key=lambda e: (e["last_seen"] or "", e["id"]), reverse=True)
+        out.sort(key=lambda e: (e["last_seen"] or (e["created_at"] if e["origin"] else ""), e["id"]), reverse=True)
         names = {r["domain"]: r["name"] for r in db.all("SELECT domain, name FROM outlets WHERE name IS NOT NULL")}
         return {"events": out, "order": "newest first, by each story's latest report", "names": names}
 

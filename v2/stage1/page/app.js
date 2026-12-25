@@ -152,11 +152,11 @@ function eventCard(e) {
   const byOutlet = {};
   for (const c of e.claims) (byOutlet[c.outlet] = byOutlet[c.outlet] || []).push(c);
   const when2 = e.first_seen && e.last_seen && e.first_seen !== e.last_seen
-    ? `First reported ${short(e.first_seen, true)}, latest ${short(e.last_seen, true)}` : e.first_seen ? `Reported ${short(e.first_seen, true)}` : "No times given";
+    ? `First reported ${short(e.first_seen, true)}, latest ${short(e.last_seen, true)}` : e.first_seen ? `Reported ${short(e.first_seen, true)}` : e.origin === "social" ? `Begun ${short(e.created_at, true)}` : "No times given";
   return h("div", { class: "panel", id: "ev-" + e.id },
     h("div", { class: "event-head" },
       h("div", { class: "count", title: "Different outlets that published this story" }, h("strong", {}, e.outlet_count), h("span", {}, e.outlet_count === 1 ? "outlet" : "outlets")),
-      h("div", { class: "grow" }, h("h2", {}, e.title), titleNote(e),
+      h("div", { class: "grow" }, h("h2", {}, e.title), titleNote(e), fromSocial(e),
         h("div", {}, e.outlets.map(o => h("span", { class: "chip", title: o.domain }, outletAt(o)))),
         e.found_outlets ? h("div", { class: "small" }, `Clavis's news search found ${plural(e.found_outlets, "more outlet")} with a report that may be this story (see “Other reports found”).`) : null,
         h("div", { class: "small soft" }, `${when2} · ${plural(e.articles.length, "article")} · `,
@@ -166,7 +166,8 @@ function eventCard(e) {
           e.researched_at ? "Research again" : "Research through Clavis"),
         e.claims.length && e.researched_at ? h("button", { disabled: busy || null, title: wait, onclick: () => run("/api/compare", { event_id: e.id }) }, "Compare again") : null)),
     comp ? comparison(comp, e, nm) : null,
-    h("details", {}, h("summary", {}, "Articles and how each was read"),
+    e.articles.length ? null : h("p", { class: "small soft" }, "No news report yet. “Research through Clavis” searches the news for this event's title, in the days since it was begun and the two before."),
+    e.articles.length ? h("details", {}, h("summary", {}, "Articles and how each was read"),
       h("table", {}, e.articles.map(a => h("tr", {},
         h("td", {}, h("span", { class: "chip", title: a.outlet }, a.outlet_name || a.outlet), a.role === "research" ? h("span", { class: "chip" }, "found by search") : null),
         h("td", {}, headline(a, undefined, correct), a.summary ? h("div", { class: "small soft" }, a.summary) : null,
@@ -174,7 +175,7 @@ function eventCard(e) {
         h("td", { class: "small" }, when(a.published_at), h("div", { class: "soft" }, a.time_is || "")),
         h("td", { class: "small" }, readChip(a.read_status), a.read_note ? h("div", { class: "soft" }, a.read_note) : null),
         h("td", {}, h("button", { class: "small", title: "This article is about something else",
-          onclick: async () => { await api("/api/events/remove-article", { event_id: e.id, article_id: a.id }); draw(); } }, "Remove from this event")))))),
+          onclick: async () => { await api("/api/events/remove-article", { event_id: e.id, article_id: a.id }); draw(); } }, "Remove from this event")))))) : null,
     foundList(e, nm),
     h("details", {}, h("summary", {}, `Claims by outlet (${e.claims.length})`),
       Object.entries(byOutlet).map(([o, cs]) => h("div", {}, h("h3", { title: o }, nm(o)),
@@ -184,7 +185,16 @@ function eventCard(e) {
           c.method === "person" ? h("span", { class: "chip" }, "added by you") : null,
           c.quote ? h("blockquote", {}, "“" + c.quote + "”") : null,
           h("button", { class: "small", onclick: async () => { await api("/api/claims/remove", { id: c.id }); draw(); } }, "Remove")))))),
-      addClaim(e, nm)));
+      e.articles.length ? addClaim(e, nm) : null));
+}
+
+// An event a person began from posts in Stage 2. Until a news report is found it says so plainly; afterwards, in small print.
+function fromSocial(e) {
+  if (e.origin !== "social") return null;
+  const posts = h("details", { class: "small" }, h("summary", {}, `Begun from ${plural(e.social_posts.length, "social media post")} by ${e.started_by}, ${short(e.created_at, true)}`),
+    e.social_posts.map(p => h("div", {}, link(p.url, `${p.author || "author not known"} on ${p.platform}`))));
+  return h("div", {}, e.outlet_count ? null : [h("span", { class: "chip warn" }, "began from social media"),
+    h("span", { class: "small soft" }, " no news report of it has been found yet. A post is not news evidence.")], posts);
 }
 
 function readChip(s) {

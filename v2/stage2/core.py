@@ -1,10 +1,14 @@
-"""Stage 2: what people are saying about the events Stage 1 found.
+"""Stage 2: what people are saying, about the events Stage 1 found or before there is any event.
 
-Posts are never collected by a program. A person searches X, TikTok, YouTube, Instagram, Facebook or Reddit
-themselves, signed in with their own account, in that platform's own research window (one per platform, like a
-small app of its own), and presses "Save to Othello" on the posts they choose. Only the address,
-the author's handle (taken from the address), the words the person selected and their note arrive here. A person
-can also add a link, pasted words or a screenshot by hand.
+Posts are never collected by a program. A person searches X, TikTok or YouTube in Social Sources, or Instagram,
+Facebook or Reddit in that platform's research window, signed in with their own account, and presses "Save to
+Othello" on the posts they choose. Only the address, the author, the page's title, the words the person selected
+and their note arrive here. A person can also add a link, pasted words or a screenshot by hand.
+
+A post may stand without an event, or belong to several. The same post saved twice, or through a different link,
+is one post: it is known by its platform and the platform's own number for it. Words selected from a comment are
+the commenter's, never the author's of the post above it, so a comment is an item of its own. A person can also
+begin an event from posts: Stage 1 creates it and gives it its number, because each stage writes only its own files.
 
 Every post keeps its author's handle and link, and is shown as theirs. Posts are gathered for information only,
 to see how different people react and to link reactions to what the news reported, never to republish them.
@@ -15,8 +19,10 @@ the social-listening-brief skill: summary, themes with evidence, notable posts, 
 from __future__ import annotations
 
 import base64
+import hashlib
 import json
 import re
+import secrets
 import sqlite3
 import threading
 import time
@@ -29,13 +35,18 @@ from ..common.record import Record
 from ..common.sandbox import Sandbox, handover_doc
 
 SCHEMA = """
-CREATE TABLE IF NOT EXISTS captures (id INTEGER PRIMARY KEY, event_id INTEGER, platform TEXT NOT NULL, url TEXT NOT NULL,
-  handle TEXT, title TEXT, selected TEXT, note TEXT, picture TEXT, by TEXT NOT NULL, saved_at TEXT NOT NULL,
-  UNIQUE (event_id, url, selected));
-CREATE TABLE IF NOT EXISTS readings (capture_id INTEGER PRIMARY KEY REFERENCES captures(id) ON DELETE CASCADE,
-  result TEXT NOT NULL, model TEXT, read_at TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS posts (id INTEGER PRIMARY KEY, platform TEXT NOT NULL, number TEXT NOT NULL,
+  part TEXT NOT NULL DEFAULT '', url TEXT NOT NULL, handle TEXT, title TEXT, selected TEXT, note TEXT, picture TEXT,
+  comment_on TEXT, language TEXT, posted_at TEXT, learned TEXT NOT NULL DEFAULT '{}', by TEXT NOT NULL, saved_at TEXT NOT NULL);
+CREATE INDEX IF NOT EXISTS posts_number ON posts (platform, number, part);
+CREATE TABLE IF NOT EXISTS post_events (post_id INTEGER NOT NULL REFERENCES posts(id) ON DELETE CASCADE,
+  event_id INTEGER NOT NULL, by TEXT, at TEXT, PRIMARY KEY (post_id, event_id));
+CREATE TABLE IF NOT EXISTS post_readings (post_id INTEGER NOT NULL REFERENCES posts(id) ON DELETE CASCADE,
+  event_id INTEGER NOT NULL, result TEXT NOT NULL, model TEXT, read_at TEXT NOT NULL, PRIMARY KEY (post_id, event_id));
+CREATE TABLE IF NOT EXISTS new_events (request TEXT PRIMARY KEY, title TEXT NOT NULL, by TEXT NOT NULL, at TEXT NOT NULL,
+  posts TEXT NOT NULL, event_id INTEGER);
 CREATE TABLE IF NOT EXISTS briefs (event_id INTEGER PRIMARY KEY, brief TEXT NOT NULL, model TEXT, made_at TEXT NOT NULL,
-  captures INTEGER NOT NULL);
+  captures INTEGER NOT NULL)
 """
 
 CAVEATS = [
@@ -86,6 +97,50 @@ def platform_and_handle(url: str) -> tuple[str, str | None]:
     return (host or "other"), None
 
 
+TRACKING = re.compile(r"^(utm_\w+|fbclid|gclid|igshid?|si|s|t|ref|ref_src|ref_url|share_id|feature|__cft__.*|__tn__|mibextid|rdid)$", re.I)
+
+
+def known_post(url: str) -> dict:
+    """The platform's own number for a post and its clean address, from the address alone. The connectors in Clavis
+    Othello do this for new posts; this is for posts saved before them, for platforms without one, and for posts added
+    while the plugin is away (v2/tests/test_social.py checks that both agree). An address that is not one post on
+    X, TikTok or YouTube is known by the whole address, without what sites add to follow a link."""
+    platform, handle = platform_and_handle(url)
+    u = urllib.parse.urlsplit(url)
+    path = u.path
+    query = urllib.parse.parse_qsl(u.query)
+    m = None
+    if platform == "x":
+        m = re.match(r"^/(?:(\w{1,20})|i/web)/status(?:es)?/(\d{1,20})(?:/|$)", path)
+        if m:
+            who = m.group(1) if m.group(1) and m.group(1) != "i" else None
+            return {"platform": "x", "number": m.group(2), "part": "", "author": "@" + who if who else None,
+                    "url": f"https://x.com/{who}/status/{m.group(2)}" if who else f"https://x.com/i/web/status/{m.group(2)}"}
+    elif platform == "tiktok":
+        m = re.match(r"^/(@[\w.\-]{1,30})/(video|photo)/(\d{5,25})(?:/|$)", path)
+        if m:
+            return {"platform": "tiktok", "number": m.group(3), "part": "", "author": m.group(1),
+                    "url": "https://www.tiktok.com/" + "/".join(m.groups())}
+    elif platform == "youtube":
+        v = dict(query).get("v") if path.rstrip("/") == "/watch" else None
+        m = re.match(r"^/(?:shorts|live|embed|v)/([\w\-]{11})(?:/|$)", path) or (
+            re.match(r"^/([\w\-]{11})(?:/|$)", path) if (u.hostname or "").lower() == "youtu.be" else None)
+        number = v if v and re.fullmatch(r"[\w\-]{11}", v) else m.group(1) if m else None
+        if number:
+            comment = dict(query).get("lc") or ""
+            comment = comment if re.fullmatch(r"[\w.\-]{10,80}", comment) else ""
+            return {"platform": "youtube", "number": number, "part": comment, "author": handle,
+                    "url": "https://www.youtube.com/watch?v=" + number + ("&lc=" + comment if comment else "")}
+    host = (u.hostname or "").lower().removeprefix("www.").removeprefix("m.").removeprefix("mobile.")
+    kept = urllib.parse.urlencode(sorted((k, v) for k, v in query if not TRACKING.match(k)))
+    return {"platform": platform, "number": host + path.rstrip("/") + ("?" + kept if kept else ""), "part": "",
+            "author": handle, "url": url}
+
+
+def plain(text: str) -> str:
+    return "".join(ch for ch in str(text or "").lower() if ch.isalnum())
+
+
 READ_SYSTEM = """You read one social media post (or the words a person saved from it) about a news event.
 You also get the claims news outlets made about the event, numbered. Use only the post's own words.
 Return JSON: {"stance": "supports|questions|opposes|neutral|unclear (towards the news accounts)",
@@ -114,7 +169,8 @@ class Stage2:
         self.progress = progress or (lambda *a: None)
         self.db_path = sb.path("data", "stage2.sqlite3")
         self._local = threading.local()
-        self.conn().executescript(SCHEMA)
+        self._saving = threading.Lock()
+        self._set_up()
 
     def conn(self) -> sqlite3.Connection:
         c = getattr(self._local, "c", None)
@@ -133,6 +189,39 @@ class Stage2:
         cur = c.execute(sql, args)
         c.commit()
         return cur.lastrowid
+
+    def _set_up(self) -> None:
+        """The tables, and the posts an older Othello kept: they are carried over as they were, each with its number,
+        its event and its reading. It all happens at once or not at all."""
+        c = self.conn()
+        c.execute("BEGIN IMMEDIATE")
+        try:
+            for statement in SCHEMA.split(";"):
+                if statement.strip():
+                    c.execute(statement)
+            old = {r[0] for r in c.execute("SELECT name FROM sqlite_master WHERE type = 'table'")}
+            moved = 0
+            if "captures" in old:
+                for r in c.execute("SELECT * FROM captures ORDER BY id").fetchall():
+                    k = known_post(r["url"])
+                    c.execute("INSERT INTO posts (id, platform, number, part, url, handle, title, selected, note, picture, learned, by, "
+                              "saved_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                              (r["id"], r["platform"], k["number"], k["part"], r["url"], r["handle"], r["title"], r["selected"], r["note"],
+                               r["picture"], "{}", r["by"], r["saved_at"]))
+                    if r["event_id"] is not None:
+                        c.execute("INSERT INTO post_events VALUES (?, ?, ?, ?)", (r["id"], r["event_id"], r["by"], r["saved_at"]))
+                    moved += 1
+                if "readings" in old:
+                    c.execute("INSERT INTO post_readings (post_id, event_id, result, model, read_at) SELECT r.capture_id, c.event_id, "
+                              "r.result, r.model, r.read_at FROM readings r JOIN captures c ON c.id = r.capture_id WHERE c.event_id IS NOT NULL")
+                    c.execute("DROP TABLE readings")
+                c.execute("DROP TABLE captures")
+            c.commit()
+        except BaseException:
+            c.rollback()
+            raise
+        if moved:
+            self.record.add("posts_carried_over", "system", posts=moved)
 
     # -------------------------------------------------- the hand-over from Stage 1
 
@@ -161,8 +250,18 @@ class Stage2:
             out.update(first_seen=iso(min(times)) if times else None, last_seen=iso(max(times)) if times else None)
         return out
 
+    def events(self) -> list[dict]:
+        """Stage 1's events, and those begun here that Stage 1 has numbered but not sent on yet."""
+        events = list(self.inbox()["events"])
+        known = {e["id"] for e in events}
+        for n in self.q("SELECT * FROM new_events WHERE event_id IS NOT NULL ORDER BY event_id"):
+            if n["event_id"] not in known:
+                events.append({"id": n["event_id"], "title": n["title"], "origin": "social", "started_by": n["by"],
+                               "started_at": n["at"], "articles": [], "claims": [], "not_sent_on": True})
+        return events
+
     def event(self, event_id: int) -> dict | None:
-        return next((e for e in self.inbox()["events"] if e["id"] == event_id), None)
+        return next((e for e in self.events() if e["id"] == event_id), None)
 
     @staticmethod
     def search_words(title: str) -> str:
@@ -177,12 +276,36 @@ class Stage2:
     # -------------------------------------------------- saved posts
 
     def add_capture(self, data: dict, by: str) -> dict:
+        """One post, with or without an event. `post` is the connector's answer when there is one. With `comment`, the
+        words are someone else's under the post, and `handle` is that person's name."""
         url = str(data.get("url") or "").strip()
         if not url.startswith(("http://", "https://")):
             raise ValueError("a post needs its address")
-        platform, handle = platform_and_handle(url)
-        if data.get("handle"):
-            handle = "@" + str(data["handle"]).lstrip("@")[:60]
+        post = data["post"] if isinstance(data.get("post"), dict) else known_post(url)
+        platform, learned = post["platform"], dict(post.get("learned") or {})
+        number, part = str(post["number"])[:4000], str(post.get("part") or "")[:100]
+        given = " ".join(str(data.get("handle") or "").split())[:80]
+        if given and platform in ("x", "tiktok", "instagram") and " " not in given:
+            given = "@" + given.lstrip("@")
+        title = str(post.get("title") or data.get("title") or "")[:500]
+        selected = str(post.get("selected") or data.get("selected") or "").strip()[:8000]
+        note = str(data.get("note") or "")[:2000]
+        comment_on = None
+        if data.get("comment") or part:
+            handle = given or None
+            comment_on = json.dumps({"title": title, "author": post.get("author")}, ensure_ascii=False)
+            if not part:
+                if not plain(selected):
+                    raise ValueError("Select the comment's words first, so that it can be told from the post above it.")
+                part = "words:" + hashlib.sha256(plain(selected).encode()).hexdigest()[:16]
+            learned.update(author="person") if handle else learned.pop("author", None)
+            for k in ("posted_at", "language"):        # these were learned about the post, not about the comment
+                learned.pop(k, None)
+        else:
+            handle = given or post.get("author")
+            if given and given != post.get("author"):
+                learned["author"] = "person"
+        about_post = comment_on is None
         event_id = data.get("event_id")
         if event_id is None and data.get("label"):
             m = re.match(r"Event (\d+)", str(data["label"]))
@@ -192,27 +315,149 @@ class Stage2:
             raw = base64.b64decode(data["picture_b64"])
             if len(raw) > 8_000_000:
                 raise ValueError("the picture is larger than 8 MB")
-            picture = f"pictures/{int(time.time() * 1000)}.img"
+            picture = f"pictures/{int(time.time() * 1000)}-{secrets.token_hex(3)}.img"
             target = self.sb.path("data", picture)
             target.parent.mkdir(parents=True, exist_ok=True)
             target.write_bytes(raw)
-        try:
-            cid = self.x("INSERT INTO captures (event_id, platform, url, handle, title, selected, note, picture, by, saved_at) "
-                         "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-                         (event_id, platform, url[:4000], handle, str(data.get("title") or "")[:500],
-                          str(data.get("selected") or "")[:8000], str(data.get("note") or "")[:2000], picture, by,
-                          data.get("saved_at") or now()))
-        except sqlite3.IntegrityError:
-            return {"duplicate": True}
-        self.record.add("post_saved", by, capture=cid, platform=platform, handle=handle, event=event_id)
-        return {"id": cid, "platform": platform, "handle": handle}
+        new = {"handle": handle, "title": title, "selected": selected, "note": note, "picture": picture,
+               "language": post.get("language") if about_post else None, "posted_at": post.get("posted_at") if about_post else None}
+        with self._saving:                           # two savings at once may not both find that the post is new
+            same = self.q("SELECT p.*, EXISTS (SELECT 1 FROM post_events e WHERE e.post_id = p.id AND e.event_id IS ?) AS here "
+                          "FROM posts p WHERE platform = ? AND number = ? AND part = ? ORDER BY here DESC, id LIMIT 1",
+                          (event_id, platform, number, part))
+            if same:
+                return self._again(same[0], new, learned, event_id, by)
+            pid = self.x("INSERT INTO posts (platform, number, part, url, handle, title, selected, note, picture, comment_on, language, "
+                         "posted_at, learned, by, saved_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                         (platform, number, part, str(post.get("url") or url)[:4000], handle, title, selected, note, picture, comment_on,
+                          new["language"], new["posted_at"], json.dumps(learned), by, data.get("saved_at") or now()))
+            if event_id is not None:
+                self._link(pid, int(event_id), by)
+        self.record.add("post_saved", by, capture=pid, platform=platform, url=str(post.get("url") or url)[:500], handle=handle,
+                        event=event_id, **({"comment": True} if comment_on else {}))
+        return {"id": pid, "platform": platform, "handle": handle}
+
+    def _again(self, old: dict, new: dict, learned: dict, event_id, by: str) -> dict:
+        """The same post once more: nothing is lost and nothing is doubled. What was missing is filled in, other words
+        from it are added below the first, and it is attached to the event it was saved for."""
+        change = {k: v for k, v in new.items() if v and not old[k] and k != "selected"}
+        have, more = plain(old["selected"]), plain(new["selected"])
+        if more and more not in have:
+            change["selected"] = new["selected"] if have in more else (old["selected"] + "\n\n" + new["selected"])[:8000]
+        if new["note"] and old["note"] and plain(new["note"]) not in plain(old["note"]):
+            change["note"] = (old["note"] + "\n" + new["note"])[:2000]
+        if change:
+            known = json.loads(old["learned"] or "{}")
+            known.update({("author" if k == "handle" else k): learned.get("author" if k == "handle" else k, "person") for k in change if k not in ("note", "picture")})
+            self.x("UPDATE posts SET learned = ?, " + ", ".join(k + " = ?" for k in change) + " WHERE id = ?",
+                   (json.dumps(known), *change.values(), old["id"]))
+        if "selected" in change:                       # the words changed, so its readings are out of date
+            self.x("DELETE FROM post_readings WHERE post_id = ?", (old["id"],))
+        attached = event_id is not None and not old["here"]
+        if attached:
+            self._link(old["id"], int(event_id), by)
+        self.record.add("post_saved_again", by, capture=old["id"], platform=old["platform"], url=old["url"][:500], handle=old["handle"],
+                        event=event_id, attached=attached, added=sorted(change))
+        return {"id": old["id"], "duplicate": True, "attached": attached, "added": sorted(change), "platform": old["platform"],
+                "handle": change.get("handle") or old["handle"]}
+
+    # -------------------------------------------------- posts and events
+
+    def _link(self, post_id: int, event_id: int, by: str) -> bool:
+        c = self.conn()
+        done = c.execute("INSERT OR IGNORE INTO post_events (post_id, event_id, by, at) VALUES (?, ?, ?, ?)", (post_id, event_id, by, now())).rowcount
+        c.commit()
+        return bool(done)
+
+    def _chosen(self, ids) -> list[int]:
+        ids = list(dict.fromkeys(int(i) for i in ids or []))
+        known = {r["id"] for r in self.q("SELECT id FROM posts")}
+        ids = [i for i in ids if i in known]
+        if not ids:
+            raise ValueError("Choose at least one saved post.")
+        return ids
+
+    def attach(self, ids, event_id: int, by: str) -> dict:
+        if not self.event(int(event_id)):
+            raise ValueError(f"There is no event {event_id} from Stage 1.")
+        done = [i for i in self._chosen(ids) if self._link(i, int(event_id), by)]
+        if done:
+            self.record.add("post_attached", by, posts=done, event=int(event_id))
+        return {"attached": len(done), "event_id": int(event_id)}
+
+    def detach(self, post_id: int, event_id: int, by: str) -> dict:
+        self.x("DELETE FROM post_events WHERE post_id = ? AND event_id = ?", (post_id, event_id))
+        self.x("DELETE FROM post_readings WHERE post_id = ? AND event_id = ?", (post_id, event_id))
+        self.record.add("post_detached", by, post=post_id, event=event_id)
+        return {"id": post_id}
+
+    def remove(self, post_id: int, by: str) -> dict:
+        row = self.q("SELECT * FROM posts WHERE id = ?", (post_id,))
+        if not row:
+            raise ValueError("There is no such post.")
+        self.x("DELETE FROM posts WHERE id = ?", (post_id,))
+        if row[0]["picture"]:
+            self.sb.path("data", row[0]["picture"]).unlink(missing_ok=True)
+        self.record.add("post_removed", by, id=post_id, platform=row[0]["platform"], url=row[0]["url"][:500])
+        return {"id": post_id}
+
+    def start_event(self, title: str, ids, by: str) -> dict:
+        """An event that begins from social media. Stage 1 creates it: this stage only writes the request in its own
+        folder, and the host passes it on. The number comes back the same way (take_numbers)."""
+        title = " ".join(str(title or "").split())[:300]
+        if len(title) < 3:
+            raise ValueError("Give the event a title: a few words that say what happened.")
+        ids = self._chosen(ids)
+        request = secrets.token_hex(12)
+        self.x("INSERT INTO new_events (request, title, by, at, posts) VALUES (?, ?, ?, ?, ?)", (request, title, by, now(), json.dumps(ids)))
+        self.record.add("event_started_from_social", by, title=title, posts=ids)
+        self._write_requests()
+        return {"request": request, "title": title, "event_id": None}
+
+    def _write_requests(self) -> None:
+        posts = {p["id"]: p for p in self.q("SELECT id, platform, url, handle FROM posts")}
+        rows = [{"request": n["request"], "title": n["title"], "by": n["by"], "at": n["at"],
+                 "posts": [{"platform": posts[i]["platform"], "url": posts[i]["url"], "author": posts[i]["handle"]}
+                           for i in json.loads(n["posts"]) if i in posts]} for n in self.q("SELECT * FROM new_events ORDER BY at")]
+        self.sb.write_json("outbox/new_events.json", handover_doc("stage2", "new_events", {"events": rows}))
+
+    def take_numbers(self) -> int:
+        """The numbers Stage 1 gave to events begun here; their posts are attached now."""
+        doc = self.sb.read_json("inbox/event_numbers.json", default=None) or {}
+        numbers = {n.get("request"): n.get("id") for n in doc.get("numbers") or [] if isinstance(n, dict)}
+        done = 0
+        for n in self.q("SELECT * FROM new_events WHERE event_id IS NULL"):
+            if isinstance(numbers.get(n["request"]), int):
+                with self._saving:
+                    c = self.conn()
+                    if not c.execute("UPDATE new_events SET event_id = ? WHERE request = ? AND event_id IS NULL",
+                                     (numbers[n["request"]], n["request"])).rowcount:
+                        c.commit()
+                        continue
+                    c.execute("INSERT OR IGNORE INTO post_events (post_id, event_id, by, at) SELECT id, ?, ?, ? FROM posts WHERE id IN "
+                              f"({','.join('?' * len(json.loads(n['posts'])))})", (numbers[n["request"]], n["by"], now(), *json.loads(n["posts"])))
+                    c.commit()
+                self.record.add("event_numbered", "system", event=numbers[n["request"]], title=n["title"])
+                done += 1
+        return done
+
+    def waiting(self) -> list[dict]:
+        return self.q("SELECT request, title, at FROM new_events WHERE event_id IS NULL ORDER BY at")
+
+    def request_number(self, request: str) -> int | None:
+        r = self.q("SELECT event_id FROM new_events WHERE request = ?", (request,))
+        return r[0]["event_id"] if r else None
 
     def set_author(self, capture_id: int, author: str, by: str) -> dict:
         """The author as the post shows it, for posts whose address does not say (YouTube videos, Reddit posts)."""
         author = " ".join(str(author or "").split())[:80]
         if not author:
             raise ValueError("Write the author's name or handle as the post shows it.")
-        self.x("UPDATE captures SET handle = ? WHERE id = ?", (author, capture_id))
+        row = self.q("SELECT learned FROM posts WHERE id = ?", (capture_id,))
+        if not row:
+            raise ValueError("There is no such post.")
+        self.x("UPDATE posts SET handle = ?, learned = ? WHERE id = ?",
+               (author, json.dumps({**json.loads(row[0]["learned"] or "{}"), "author": "person"}), capture_id))
         self.record.add("post_author_added", by, capture=capture_id, author=author)
         return {"id": capture_id, "handle": author}
 
@@ -221,13 +466,26 @@ class Stage2:
         return {"made_at": doc.get("made_at"), "events": len(doc.get("events") or []),
                 "posts": sum(len(e.get("posts") or []) for e in doc.get("events") or [])} if doc else None
 
-    def captures(self, event_id: int | None = None) -> list[dict]:
-        rows = self.q("SELECT c.*, r.result AS reading, r.model AS read_by FROM captures c LEFT JOIN readings r ON "
-                      "r.capture_id = c.id " + ("WHERE c.event_id = ? " if event_id is not None else "") + "ORDER BY c.id",
-                      (event_id,) if event_id is not None else ())
+    def _dress(self, rows: list[dict]) -> list[dict]:
+        events: dict[int, list[int]] = {}
+        for l in self.q("SELECT post_id, event_id FROM post_events ORDER BY event_id"):
+            events.setdefault(l["post_id"], []).append(l["event_id"])
         for r in rows:
-            r["reading"] = json.loads(r["reading"]) if r["reading"] else None
+            r["events"] = events.get(r["id"], [])
+            r["learned"] = json.loads(r["learned"] or "{}")
+            r["comment_on"] = json.loads(r["comment_on"]) if r["comment_on"] else None
+            r["reading"] = json.loads(r["reading"]) if r.get("reading") else None
         return rows
+
+    def captures(self, event_id: int) -> list[dict]:
+        """An event's posts, each with its reading for this event (a post may be read differently for another)."""
+        return self._dress(self.q("SELECT p.*, r.result AS reading, r.model AS read_by FROM posts p JOIN post_events e ON e.post_id = p.id "
+                                  "LEFT JOIN post_readings r ON r.post_id = p.id AND r.event_id = e.event_id WHERE e.event_id = ? "
+                                  "ORDER BY p.id", (event_id,)))
+
+    def posts(self) -> list[dict]:
+        """Every saved post, newest first, with the events it belongs to."""
+        return self._dress(self.q("SELECT * FROM posts ORDER BY saved_at DESC, id DESC"))
 
     # -------------------------------------------------- the reader model
 
@@ -235,17 +493,18 @@ class Stage2:
     def news_claims(event: dict) -> list[dict]:
         return [c for c in (event or {}).get("claims", [])][:40]
 
-    def read(self, capture_id: int) -> dict:
-        cap = self.q("SELECT * FROM captures WHERE id = ?", (capture_id,))
+    def read(self, capture_id: int, event_id: int) -> dict:
+        cap = self.q("SELECT * FROM posts WHERE id = ?", (capture_id,))
         if not cap:
             raise ValueError("no such post")
         cap = cap[0]
-        event = self.event(cap["event_id"]) if cap["event_id"] is not None else None
+        event = self.event(event_id)
         claims = self.news_claims(event)
         listing = "\n".join(f"{i + 1}. ({c['outlet']}) {c['text']}" for i, c in enumerate(claims)) or "(none)"
         author = cap["handle"] or "unknown author"
+        what = "Comment, written under another person's post," if cap["comment_on"] else "Post"
         user = (f"News event: {(event or {}).get('title', 'unknown')}\nNews claims:\n{listing}\n\n"
-                f"Post by {author} on {cap['platform']} ({cap['url']}):\n{cap['selected'] or cap['title'] or '(no words saved)'}\n"
+                f"{what} by {author} on {cap['platform']} ({cap['url']}):\n{cap['selected'] or cap['title'] or '(no words saved)'}\n"
                 f"Note from the person who saved it: {cap['note'] or '(none)'}")
         images = []
         if cap["picture"]:
@@ -264,8 +523,8 @@ class Stage2:
                 valid.append({"claim": n, "relation": link["relation"], "news": claims[n - 1]["text"],
                               "outlet": claims[n - 1]["outlet"]})
         result["links_to_news"] = valid
-        self.x("INSERT OR REPLACE INTO readings (capture_id, result, model, read_at) VALUES (?, ?, ?, ?)",
-               (capture_id, json.dumps(result, ensure_ascii=False), reply["model"], now()))
+        self.x("INSERT OR REPLACE INTO post_readings (post_id, event_id, result, model, read_at) VALUES (?, ?, ?, ?, ?)",
+               (capture_id, event_id, json.dumps(result, ensure_ascii=False), reply["model"], now()))
         return result
 
     def read_all(self, event_id: int) -> dict:
@@ -274,7 +533,7 @@ class Stage2:
         for i, c in enumerate(todo):
             self.progress(i, len(todo), f"Reading post {i + 1} of {len(todo)}")
             try:
-                self.read(c["id"])
+                self.read(c["id"], event_id)
                 done += 1
             except Exception as e:
                 errors.append(f"post {c['id']}: {e}")
@@ -373,15 +632,16 @@ class Stage2:
         return {r["event_id"]: {**json.loads(r["brief"]), "captures_then": r["captures"]} for r in self.q("SELECT * FROM briefs")}
 
     def handover(self) -> dict:
-        inbox = self.inbox()
+        self.take_numbers()
         briefs = self.briefs()
         events = []
-        for e in inbox["events"]:
+        for e in self.events():
             caps = self.captures(e["id"])
             events.append({"id": e["id"], "title": e["title"], "brief": briefs.get(e["id"]),
                            "posts": [{"author": c["handle"], "platform": c["platform"], "url": c["url"],
                                       "excerpt": (c["selected"] or "")[:280], "title": (c["title"] or "")[:300],
-                                      "saved_at": c["saved_at"], "saved_by": c["by"], "reading": c["reading"]} for c in caps]})
+                                      "saved_at": c["saved_at"], "saved_by": c["by"], "posted_at": c["posted_at"],
+                                      "comment_on": c["comment_on"], "reading": c["reading"]} for c in caps]})
         doc = handover_doc("stage2", "reactions", {"events": events, "caveats": CAVEATS,
                                                    "note": "Authors keep their work: each post is attributed and linked."})
         self.sb.write_json("outbox/handover.json", doc)

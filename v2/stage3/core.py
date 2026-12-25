@@ -111,6 +111,10 @@ def now() -> str:
     return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
 
 
+ONLY_SOCIAL = ("This event began from social media posts, and no news report of it had been found when this was written. A post "
+               "is not news evidence: nothing here has been confirmed by an outlet.")
+
+
 def _h(*parts) -> str:
     return hashlib.sha1("\x1f".join(str(p) for p in parts).encode()).hexdigest()[:12]
 
@@ -168,6 +172,11 @@ class Stage3:
             raise ValueError(f"There is no event {eid} from Stage 1.")
         return e
 
+    @staticmethod
+    def only_social(e: dict) -> bool:
+        """Did this event begin from social media, with no news report of it found so far?"""
+        return e.get("origin") == "social" and not e.get("articles")
+
     def social(self, eid: int) -> dict:
         return next((e for e in self.inbox2()["events"] if e["id"] == eid), None) or {"posts": [], "brief": None}
 
@@ -175,7 +184,9 @@ class Stage3:
         out = []
         for p in self.social(eid).get("posts") or []:
             if str(p.get("url") or "").startswith(("http://", "https://")):
-                out.append({**p, "platform": platform_of(p["url"], p.get("platform"))})
+                # a comment has the address of the post above it, so its words are part of its name: the two never mix
+                ref = "p:" + p["url"] + ("#comment:" + _h(p.get("author"), p.get("excerpt")) if p.get("comment_on") else "")
+                out.append({**p, "platform": platform_of(p["url"], p.get("platform")), "ref": ref})
         return out
 
     def namer(self):
@@ -211,7 +222,7 @@ class Stage3:
             m = Stage2.measured(e)
             out.append({"id": e["id"], "title": e["title"], "title_original": e.get("title_original"),
                         "title_language": e.get("title_language"), **m, "claims": len(e.get("claims") or []),
-                        "compared": bool(e.get("comparison")), "posts": posts.get(e["id"], 0), "piece": self.summary(e["id"])})
+                        "compared": bool(e.get("comparison")), "only_social": self.only_social(e), "posts": posts.get(e["id"], 0), "piece": self.summary(e["id"])})
         out.sort(key=lambda e: (e.get("last_seen") or "", e["id"]), reverse=True)   # newest first, as in Stages 1 and 2
         return out
 
@@ -227,14 +238,17 @@ class Stage3:
                         "title": a.get("headline") or a["url"], "title_en": a.get("headline_en"), "site": None, "url": a["url"],
                         "outlet": a.get("outlet"), **{k: a.get(k) for k in SAID}}
         for p in self.posts(eid):
-            key = "p:" + p["url"]
+            key = p["ref"]
             if key in out:
                 continue
-            plat = p["platform"]
-            out[key] = {"key": key, "kind": "post", "author": p.get("author"), "date": None,
+            plat, on = p["platform"], p.get("comment_on")
+            kind = cite.DESCRIPTIONS.get(plat, "Post")
+            if on:
+                kind = f"Comment on the {'video' if plat in ('tiktok', 'youtube') else 'post'}" + (f" “{on['title']}”" if on.get("title") else "")
+            out[key] = {"key": key, "kind": "post", "author": p.get("author"), "date": p.get("posted_at"),
                         "title": p.get("excerpt") or p.get("title") or "", "site": cite.SITES.get(plat, plat),
-                        "description": cite.DESCRIPTIONS.get(plat, "Post"), "url": p["url"], "platform": plat,
-                        "retrieved": p.get("saved_at"), "video": plat in ("tiktok", "youtube")}
+                        "description": kind, "url": p["url"], "platform": plat,
+                        "retrieved": p.get("saved_at"), "video": plat in ("tiktok", "youtube") and not on}
         for ed in self.q("SELECT * FROM ref_edits WHERE event_id = ?", (eid,)):
             if ed["ref"] in out:
                 r = out[ed["ref"]]
@@ -340,10 +354,10 @@ class Stage3:
             opts.append({"key": "post:" + _h(p["url"], words_), "kind": "post", "text": words_ or "(no words saved)",
                          "detail": {"author": p.get("author"), "platform": p["platform"],
                                     "site": cite.SITES.get(p["platform"], p["platform"]), "url": p["url"],
-                                    "video": p["platform"] in ("tiktok", "youtube"), "stance": r.get("stance"),
+                                    "video": p["platform"] in ("tiktok", "youtube") and not p.get("comment_on"), "comment_on": p.get("comment_on"), "stance": r.get("stance"),
                                     "perspective": r.get("perspective"), "firsthand": r.get("firsthand"),
                                     "excerpt": words_},
-                         "refs": ["p:" + p["url"]], "label_suggested": "social_unconfirmed"})
+                         "refs": [p["ref"]], "label_suggested": "social_unconfirmed"})
         for a in e.get("articles") or []:
             opts.append({"key": "article:" + a["url"], "kind": "article", "text": a.get("headline_en") or a.get("headline") or a["url"],
                          "detail": {"outlet": a.get("outlet"), "outlet_name": nm(a.get("outlet")), "headline": a.get("headline"), **{k: a.get(k) for k in SAID},
@@ -768,7 +782,7 @@ class Stage3:
         for doc in DOCS:
             docs[doc] = {"versions": self.versions(eid, doc), "check": self.last_check(eid, doc), "checked": self.checked(eid, doc)}
         return {"event": {**{k: e.get(k) for k in ("id", "title", "title_original", "title_language", "researched_at", "compared_by")}, **Stage2.measured(e),
-                          "claims": len(e.get("claims") or []), "compared": bool(e.get("comparison"))},
+                          "claims": len(e.get("claims") or []), "compared": bool(e.get("comparison")), "only_social": self.only_social(e)},
                 "brief": (social.get("brief") or {}).get("summary") if social.get("brief") else None,
                 "piece": self.piece(eid) or {"event_id": eid, "notes": "", "notes_input": None, "make": None, "story_writer": None},
                 "options": self.options(eid), "sources": self.sources(eid), "refs": self.refs(eid), "docs": docs,
@@ -855,6 +869,8 @@ class Stage3:
                 by_label.setdefault(s["label"], []).append(f"{s['text'][:160]} ({names})" if names else s["text"][:160])
         posts_cited = any(r.get("kind") == "post" for r in all_cited)
         caveats = (self.inbox2().get("caveats") or []) if posts_cited else []
+        if self.only_social(e):
+            caveats = [ONLY_SOCIAL] + caveats
         title = e["title"]
         stamp = time.strftime("%Y%m%d-%H%M", time.gmtime())
         slug = re.sub(r"[^a-z0-9]+", "-", title.lower()).strip("-")[:50] or f"event-{eid}"

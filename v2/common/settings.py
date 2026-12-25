@@ -25,8 +25,12 @@ STAGE_SETTINGS: dict[str, dict[str, dict]] = {
     },
     "stage2": {
         "platforms": {"kind": "list", "default": list(PLATFORM_NAMES), "choices": PLATFORM_NAMES,
-                      "label": "Platforms shown in step 2",
-                      "note": "Each opens in its own research window. A post from any other site can still be added by hand with its link."},
+                      "label": "Platforms switched on",
+                      "note": "X, TikTok and YouTube open in Social Sources; the others open in their own research window. "
+                              "A post from any site can still be added by hand with its link."},
+        "embed": {"kind": "bool", "default": True, "label": "Ask the free embed address when a post is saved",
+                  "note": "One request to X, TikTok or YouTube for each saved post, without a key or a charge. It fills in the author and title "
+                          "on YouTube, and the date and words on X. Turned off, the person types what is missing."},
     },
     "stage3": {
         "writers_pick": {"kind": "bool", "default": True, "label": "Writers may pick another model in step 3",

@@ -66,6 +66,11 @@ class Store:
             for col in ("feed_url", "feed_how"):     # a database made before v2.0.0-test.3 gains the feed Othello found
                 if col not in have:
                     c.execute(f"ALTER TABLE sources ADD COLUMN {col} TEXT")
+            have = {r[1] for r in c.execute("PRAGMA table_info(events)")}
+            for col in ("origin", "started_by", "request", "social_posts"):     # events begun from social media (Stage 2)
+                if col not in have:
+                    c.execute(f"ALTER TABLE events ADD COLUMN {col} TEXT")
+            c.execute("CREATE UNIQUE INDEX IF NOT EXISTS events_request ON events (request) WHERE request IS NOT NULL")
 
     def conn(self) -> sqlite3.Connection:
         c = getattr(self._local, "c", None)

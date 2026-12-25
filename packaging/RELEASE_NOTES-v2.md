@@ -2,20 +2,15 @@ Test build of **Othello v2**, which comes with **Clavis Othello**, a separate pr
 Its results must be checked by a person before any use. It is a separate program from Othello (v1): both can be
 installed, and neither touches the other's data.
 
-**New since v2.0.0-test.2**
+**New since v2.0.0-test.3**
 
-* **A Clavis tab** stands under the three stages in the sidebar. It shows Clavis, and any website opened from Othello, inside
-  Othello's window.
-* **Links in an event open in the Clavis tab**, not in another browser.
-* **Clavis Othello is a program of its own.** It also opens by itself. If it crashes or freezes, Othello goes on, starts it
-  again and says so in the tab.
-* **Clavis's web search puts results in order of relevance**, from several free sources. No key is needed; a Brave Search key is
-  optional. The free sources are far smaller than Google's, so some pages will not be found.
-* **Headlines in other languages** are shown in English beside the original, with its language and the outlet's country. Only
-  headlines are translated, on your computer. The country comes from Wikidata's record of the outlet; many smaller outlets say
-  "country unknown" until you type it under Outlet profiles.
-* Stage 1 finds the feeds of many more news sites from the site's own address.
-* Events sent on now appear in Stages 2 and 3 by themselves, and the tab chosen last is always the one shown.
+* **Social Sources**, a new part of Stage 2, needs no event. X, TikTok and YouTube open on their own pages inside Othello's window.
+  You can sign in with your own account, search, and press **Save to Othello** on a post. No API key and no payment is needed.
+* **Saved posts** can belong to no event, one event or several. The same post is kept once.
+* **A new event can begin from posts.** Stage 1 marks it "began from social media", and its news can then be searched for.
+* A comment is credited to the person who wrote it, not to the author of the post above it.
+* "Sign out and forget" removes one platform's sign-in from this computer.
+* Posts saved by an earlier test build are carried over.
 
 **Which file to download**
 
@@ -46,12 +41,12 @@ language and translation of headlines need macOS 14 or later, by their libraries
   memory while translating in our test, so a computer with 8 GB of memory may be slow. Without it, everything else works.
 * Clavis starts by itself. In the background it downloads GDELT's 15-minute lists of news articles in English and other languages (the last 12 hours at first, then about 9 MB every 15 minutes while Othello v2 is open). Settings, on the "1 · News outlets" tab, can switch it to English only, or off.
 * Stage 1: add news outlets (a site's address is enough when it lists a feed), then follow the steps at the top of the page: 1 Collect headlines, 2 Find events, 3 Research (press Research through Clavis on an event), 4 Send to Stages 2 and 3.
-* Stage 2: each platform's button opens its own search in a research window inside Othello v2. You can sign in there with your own account and look at posts yourself. Othello does not scrape or collect posts on its own.
+* Stage 2: X, TikTok and YouTube open under Social Sources; Instagram, Facebook and Reddit open in a research window from an event. You can sign in there with your own account and look at posts yourself. Othello does not scrape or collect posts on its own.
 * Stage 3: choose an event, note your thoughts, then follow the five steps at the top of the page.
 
 **Not yet tried on a real computer.** GitHub's Windows and Mac machines opened the Clavis tab and a link in it, and ended the
-plugin while Othello went on. The translator's model was tried on Linux only. Signing in to the social media platforms was not tried,
-and their search addresses were checked only for their form. "Choose a file…" in Settings was not opened on a Mac or Windows
+plugin while Othello went on. The translator's model was tried on Linux only. Signing in to the social media platforms was not tried.
+A platform may refuse it, and "Sign in with Google" is the likeliest to be refused. On macOS before 14 a sign-in lasts only while Othello is open. "Choose a file…" in Settings was not opened on a Mac or Windows
 computer; typing or pasting the file's path always works. A machine translation can be wrong: read the original where it matters.
 
 Your data stays in the OthelloData folder in your home folder (OthelloData/v2); updating or removing the app does not touch it.

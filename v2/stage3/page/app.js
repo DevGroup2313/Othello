@@ -161,7 +161,7 @@ function list() {
     h("table", { class: "pick" }, h("tr", {}, h("th", {}, "Outlets"), h("th", {}, "Event"), h("th", {}, "Posts"), h("th", {}, "Your work"), h("th")),
       L.events.map(e => h("tr", { onclick: () => choose(e.id) },
         h("td", { class: "fit" }, countBadge(e, true)),
-        h("td", {}, h("strong", {}, e.title), titleNote(e),
+        h("td", {}, h("strong", {}, e.title), titleNote(e), onlySocial(e),
           h("div", { class: "small soft" }, (e.outlets || []).map(outletAt).join(" · "), e.last_seen ? ` · latest ${short(e.last_seen, true)}` : "")),
         h("td", { class: "small nowrap" }, e.posts ? plural(e.posts, "post") : "none"),
         h("td", { class: "small" }, workLine(e.piece)),
@@ -198,15 +198,19 @@ function workspace() {
   restoreView(k);
 }
 
+// an event that began from posts says so until Stage 1 finds a news report of it; its exports say so as well
+const onlySocial = e => e.only_social ? h("div", {}, h("span", { class: "chip warn" }, "began from social media"), h("span", { class: "small soft" }, " no news report found yet; a post is not news evidence")) : null;
+
 function header() {
   const e = W.event, nm = namer(e.outlets || []);
   const posts = W.options.filter(o => o.kind === "post").length;
   return h("div", { class: "panel" }, h("div", { class: "event-head" }, countBadge(e),
-    h("div", { class: "grow" }, h("h2", {}, e.title), titleNote(e),
+    h("div", { class: "grow" }, h("h2", {}, e.title), titleNote(e), onlySocial(e),
       h("div", {}, (e.outlets || []).map(o => h("span", { class: "chip", title: o.domain }, outletAt({ ...o, name: nm(o.domain) })))),
       h("div", { class: "small soft" }, e.first_seen && e.last_seen && e.first_seen !== e.last_seen
         ? `First reported ${short(e.first_seen, true)}, latest ${short(e.last_seen, true)}` : e.first_seen ? `Reported ${short(e.first_seen, true)}` : ""),
       h("div", { class: "small" }, e.claims ? `In the news: ${plural(e.claims, "claim")}${e.compared ? ", compared across outlets" : " (not compared yet)"}. `
+        : e.only_social ? "No news report of it has been found, so there is nothing from the news to cite. Research it in Stage 1. "
         : "Not researched in Stage 1 yet: there are articles to cite, but no claims. ",
         posts ? `On social media: ${plural(posts, "saved post")}.` : "No saved posts from Stage 2."),
       W.brief && W.brief.main_takeaway ? h("div", { class: "small" }, h("strong", {}, "Social media brief: "), W.brief.main_takeaway) : null)));
@@ -304,7 +308,7 @@ function optionBody(o) {
     case "claim": return [h("div", {}, o.text), o.label_suggested === "two_plus_independent" ? ownersNote(d) : null, d.quote ? h("blockquote", {}, `“${d.quote}”`, d.who ? ` (${d.who})` : "") : null,
       d.grounded === 0 ? h("span", { class: "chip warn" }, "its figure or quote was not found in the article") : null,
       o.refs[0] ? h("div", { class: "small" }, link(refOf(o.refs[0]).url, "open the article"), whence(refOf(o.refs[0]))) : null];
-    case "post": return [h("div", { class: "small row" }, h("span", { class: "chip" }, d.site), d.video ? h("span", { class: "chip" }, "video") : null,
+    case "post": return [h("div", { class: "small row" }, h("span", { class: "chip" }, d.site), d.video ? h("span", { class: "chip" }, "video") : null, d.comment_on ? h("span", { class: "chip", title: d.comment_on.title || null }, "comment") : null,
       h("strong", {}, d.author || "author unknown"), link(d.url, d.video ? "open the video" : "open the post")),
       h("blockquote", {}, o.text.length > 400 ? o.text.slice(0, 400) + "…" : o.text),
       d.stance || d.perspective ? h("div", { class: "small soft" }, [d.stance, d.perspective, d.firsthand ? "says they saw it" : null].filter(Boolean).join(" · ")) : null];

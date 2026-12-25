@@ -1,6 +1,7 @@
 # Plan: Othello Social
 
-Status: **waiting for approval. Nothing in this plan has been built.** Written on 25 December 2026.
+Status: **approved and built on 25 December 2026.** The six questions at the end were not answered one by one, so each
+recommended answer was used. Not tried yet: signing in to any platform, which only a person with an account can do.
 
 ## 1. The plan in brief
 

@@ -396,10 +396,9 @@ def test_each_platform_opens_its_own_window(tmp_path):
 
 def test_stage2s_search_addresses_are_each_platforms_own():
     from v2.stage2.helper import SEARCH
-    assert set(SEARCH) == {"x", "tiktok", "youtube", "instagram", "facebook", "reddit"}
+    assert set(SEARCH) == {"instagram", "facebook", "reddit"}       # X, TikTok and YouTube have connectors (test_social.py)
     hosts = {k: __import__("urllib.parse").parse.urlsplit(v).hostname for k, v in SEARCH.items()}
-    assert hosts == {"x": "x.com", "tiktok": "www.tiktok.com", "youtube": "www.youtube.com", "instagram": "www.instagram.com",
-                     "facebook": "www.facebook.com", "reddit": "www.reddit.com"}
+    assert hosts == {"instagram": "www.instagram.com", "facebook": "www.facebook.com", "reddit": "www.reddit.com"}
 
 
 # ------------------------------------------------------------------ accounts

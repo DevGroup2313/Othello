@@ -207,6 +207,46 @@ class Stage1:
         self.db.step("overlaps", {"events": made, "articles_checked": len(arts)})
         return {"events": made, "articles_checked": len(arts)}
 
+    # -------------------------------------------------- events that begin from social media
+
+    def take_social_events(self) -> int:
+        """Events a person began from saved posts in Stage 2. The host brings the requests; each becomes one event here,
+        with an ordinary number, and the numbers go back the same way. It says it began from social media, and has no
+        article, until research finds news reports of it: a post is not news evidence."""
+        doc = self.sb.read_json("inbox/new_events.json", default=None) or {}
+        made = 0
+        for r in doc.get("events") or []:
+            request = str(r.get("request") or "")[:64] if isinstance(r, dict) else ""
+            title = " ".join(str(r.get("title") or "").split())[:300] if request else ""
+            if not title or self.db.one("SELECT id FROM events WHERE request = ?", (request,)):
+                continue
+            posts = [{k: str(p.get(k) or "")[:500] or None for k in ("platform", "url", "author")}
+                     for p in r.get("posts") or [] if isinstance(p, dict)][:200]
+            eid = self.db.run("INSERT INTO events (title, created_at, method, origin, started_by, request, social_posts) "
+                              "VALUES (?, ?, ?, 'social', ?, ?, ?)",
+                              (title, now(), "begun by a person from social media posts", str(r.get("by") or "a person")[:120], request,
+                               json.dumps(posts, ensure_ascii=False)))
+            self.record.add("event_from_social", str(r.get("by") or "a person")[:120], event=eid, title=title, posts=len(posts))
+            made += 1
+        numbers = self.db.all("SELECT request, id FROM events WHERE request IS NOT NULL ORDER BY id")
+        if numbers and (made or numbers != (self.sb.read_json("outbox/event_numbers.json", default=None) or {}).get("numbers")):
+            self.sb.write_json("outbox/event_numbers.json", handover_doc("stage1", "event_numbers", {"numbers": numbers}))
+        return made
+
+    def watch_social_events(self) -> None:
+        """Looks at the inbox once a second, and works only when the host has brought something new."""
+        seen = None
+        f = self.sb.path("inbox", "new_events.json")
+        while True:
+            try:
+                at = f.stat().st_mtime_ns if f.exists() else None
+                if at != seen:
+                    self.take_social_events()
+                    seen = at
+            except Exception as e:           # a file caught half way through: the next look reads it again
+                print("events from social media:", e, flush=True)
+            time.sleep(1)
+
     # -------------------------------------------------- research through Clavis
 
     def _extract(self, event_id: int, article: dict, page: dict) -> int:
@@ -538,6 +578,7 @@ class Stage1:
             named = self.titled(e)
             events.append({"id": e["id"], "title": named["title"], "title_original": named["title_original"],
                            "title_language": named["title_language"], **self.measure(arts, found), "researched_at": e["researched_at"],
+                           "origin": e["origin"], "started_by": e["started_by"], "started_at": e["created_at"] if e["origin"] else None,
                            "articles": arts, "claims": claims,
                            "comparison": json.loads(comp["result"]) if comp else None,
                            "compared_by": comp["method"] if comp else None})

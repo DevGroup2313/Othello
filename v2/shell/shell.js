@@ -10,6 +10,7 @@ function show(id) {
   for (const [k, f] of Object.entries(frames)) f.classList.toggle("hidden", k !== id);
   for (const v of document.querySelectorAll(".view")) v.classList.toggle("hidden", v.id !== id);
   ClavisTab.shown(id === "clavis");
+  SocialRoom.shown(id === "stage2");
   if (id === "settings") drawSettings();
   if (id === "record") drawRecord();
   try { localStorage.setItem("shell:view", id); } catch (e) { /* ignore */ }
@@ -25,7 +26,7 @@ async function boot() {
   document.getElementById("signin").classList.add("hidden");
   for (const id of ["nav", "main"]) document.getElementById(id).classList.remove("hidden");
   fill(document.getElementById("who"), h("div", {}, `Signed in as ${ME.name} (${ME.role})`),
-    h("button", { onclick: async () => { await ClavisTab.hide(); try { await api("/api/account/signout", {}); } catch (e) { /* ignore */ } location.reload(); } }, "Sign out"));
+    h("button", { onclick: async () => { await ClavisTab.hide(); await SocialRoom.hide(); try { await api("/api/account/signout", {}); } catch (e) { /* ignore */ } location.reload(); } }, "Sign out"));
   const cfg = await api("/api/config");
   const nav = document.getElementById("stages");
   for (const st of cfg.stages) {

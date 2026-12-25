@@ -172,14 +172,41 @@ by hand.
 
 ## Stage 2: social media
 
+Stage 2 has two ways in. **From an event** begins with an event from Stage 1. **Social Sources** needs no event: X, TikTok
+and YouTube each open on their own page inside Othello's window, where a person signs in with their own account, searches
+and reads. This part is called Othello Social.
+
+* **Saving.** Select the words to keep and press **Save to Othello**. Othello keeps the address, the author, the selected
+  words and a note. Words that are not in the post itself are asked about, so that a comment is never credited to the
+  post's author. The same post is kept once, even from another form of its link.
+* **One request for each saved post.** With "embed" on (Settings, 2 · Social media), Clavis Othello asks the platform's public
+  embed address for the author, title and date. It needs no key. X, TikTok and YouTube have such an address. No search
+  results are read by a program, nothing is collected in the background, and no video is downloaded.
+* **Saved posts.** A post can belong to no event, to one or to several. A new event can begin from posts. Stage 1 gives it its
+  number and marks it "began from social media", and Stage 3 says that a post is not news evidence while no report is found.
+* **One view for each platform.** Each has its own folder for its sign-in (`host/social/<platform>`). A view that is not on
+  screen is silent, and is closed after ten minutes. "Sign out and forget" removes that platform's folder. Links to other
+  websites open in the Clavis tab.
+* **Faults stay apart.** A crashed page, a faulty or switched-off connector, or Clavis Othello being away does not stop
+  the other platforms or Othello. A post can still be saved while Clavis Othello is away.
+
+The connectors (`platforms/othello/social` in Clavis Othello) turn each platform's links into one form. Instagram, Facebook
+and Reddit have none, and open in a research window from an event, as described below.
+
+**Limits.** Othello does not present itself as another browser, so a platform may refuse to sign a person in; "Sign in with
+Google" is the likeliest to be refused. On macOS before 14 a sign-in lasts only while Othello is open.
+
+### From an event
+
 The page lists the events from Stage 1, newest first, with each event's outlet count, saved posts and brief. Opening an
 event shows its workspace, with four steps above: Choose an event, Search and save posts, Read the saved posts, and
 Write the brief. The workspace shows what Stage 1 found in the news, so posts can be compared with it, and says when
 an event was not researched in Stage 1. The brief shows its main finding first; every other section opens on a click.
 
 Posts are **never collected by a program**. Step 2 has one button per platform: **X, TikTok, YouTube, Instagram,
-Facebook and Reddit** (Settings can hide any of them; a hidden one is refused, and its posts can still be added by link). Each opens that platform's own search for the event in its own research window, like a small
-app for each platform. Opening X again reuses X's window; the others stay open. You can sign in there with your own
+Facebook and Reddit** (Settings can hide any of them; a hidden one is refused, and its posts can still be added by link). X, TikTok and YouTube open the event's
+search under Social Sources, with the event already chosen. Each of the others opens its own search in a research window.
+Opening the same one again reuses its window; the others stay open. You can sign in there with your own
 account. You read and choose. When you select the words you want to keep (a caption, a comment, a transcript line) and press **Save to
 Othello**, only these are sent to Stage 2: the address, the page title, the words you selected and your note. The
 Save panel is closed to the page's own scripts, and it uses a key that only Othello and Clavis know. You can also add
@@ -204,8 +231,7 @@ what a person saved; communities are not averaged together; engagement is not tr
 The skill itself fetches posts through a paid scraping API. Othello does not use that API. Following your choice,
 posts come only from your own browsing.
 
-**Not verified yet.** The six search addresses were checked only for their form, not on a real computer with a
-signed-in account. Instagram's keyword search address in particular may change or need a sign-in. Some sites,
+**Not verified yet.** The search addresses were not tried with a signed-in account. Instagram's keyword search address in particular may change or need a sign-in. Some sites,
 Google sign-in among them, may refuse to sign in inside an app window; you can still sign in to those sites
 directly with their own password where they allow it.
 
@@ -440,7 +466,7 @@ One hundred and three tests run. One test covers the whole path: real helper pro
 sites and a stand-in model. It signs in, goes from collection to the Stage 2 brief, then through Stage 3 (thoughts,
 sources, fact sheet, story, checks, export), and checks the keys, the hand-over files, that no article text is
 stored and that each record names the person. `v2/tests/test_stage3.py` checks the citations, the reference list,
-the writing and citation checks, sources and labels, accounts, and Stage 2's six platforms. `v2/tests/test_settings.py` checks Settings: tasks following the pipeline or having their own model, a profile
+the writing and citation checks, sources and labels, accounts, and Stage 2's search addresses. `v2/tests/test_social.py` checks Othello Social: saved posts, comments, events begun from posts, data carried over, and the platforms' views. `v2/tests/test_settings.py` checks Settings: tasks following the pipeline or having their own model, a profile
 saved by an earlier Othello, each stage's settings and their ranges, that a stage reads only its own, and model files
 a person adds (checked, fingerprinted, run in a stand-in engine from where they are, refused while in use). Others check
 that research adds other outlets found by the news search (one per

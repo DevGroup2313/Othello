@@ -1,13 +1,20 @@
 "use strict";
-// Stage 2's page: a list of Stage 1's events; choosing one opens its workspace, with five steps above.
+// Stage 2's page. "From an event" is a list of events; choosing one opens its workspace, with five steps above. "Social
+// Sources" (social.js) needs no event. Both save to the same posts, listed under "Saved posts".
 const view = document.getElementById("view"), jobEl = document.getElementById("job"), stepsEl = document.getElementById("steps");
-let tab = null, S = null, D = null, timer = null, seenJob, stepsSig = null, sentAt;
+let tab = null, S = null, D = null, timer = null, seenJob, stepsSig = null, sentAt, seenWaiting = 0;
 const wordsFor = {};   // search words a person edited, kept while the page redraws
 let chosen = null;
 try { chosen = Number(localStorage.getItem("event:" + location.port)) || null; } catch (e) { /* private window */ }
-const T = tabs(document.getElementById("tabs"), [["events", "Events"], ["record", "Record"]], id => { tab = id; draw(); });
+const T = tabs(document.getElementById("tabs"), [["events", "From an event"], ["social", "Social Sources"], ["posts", "Saved posts"], ["record", "Record"]], id => {
+  tab = id;
+  document.body.classList.toggle("in-social", id === "social");      // the platform's page gets all the room there is
+  document.body.classList.toggle("no-steps", id !== "events" && id !== "record");
+  Social.left();
+  draw();
+});
 const SITE = { x: "X", tiktok: "TikTok", youtube: "YouTube", instagram: "Instagram", facebook: "Facebook", reddit: "Reddit" };
-// each opens its own research window, like a small app of its own; Settings chooses which are shown
+// Settings chooses which are switched on. X, TikTok and YouTube open in Social Sources; the others in a window of their own.
 const platforms = () => S && S.platforms ? S.platforms.map(p => p[0]).filter(p => SITE[p]) : Object.keys(SITE);
 const current = () => D && chosen ? D.events.find(e => e.id === chosen) || null : null;
 // an event's outlets by the names typed in Stage 1 (posts not linked to an event use every name Stage 1 sent)
@@ -25,11 +32,16 @@ async function draw() {
     D = await api("/api/events");
     if (chosen && !current()) chosen = null;
     drawSteps();
+    if (tab === "social") { await Social.draw(); return tab === "social" ? undefined : draw(); }
+    if (tab === "posts") return savedPosts();
     if (tab === "record") { await record(); return tab === "record" ? undefined : draw(); }
     const e = current();
     e ? workspace(e) : list();
   } catch (e) { fill(view, h("div", { class: "status bad" }, e.message)); }
 }
+
+// the events and posts as they are now, without drawing the page again
+async function fresh() { D = await api("/api/events"); drawSteps(); }
 
 async function run(path, body) {
   try { await api(path, body); } catch (e) { return say(jobEl, e.message, true); }
@@ -55,7 +67,9 @@ async function poll() {
   // events newly sent to this stage appear by themselves in the list; an open event waits, so nothing being written is disturbed
   const sent = S.inbox.made_at || null, arrived = sentAt !== undefined && sent !== sentAt && !chosen;
   sentAt = sent;
-  if ((changed || arrived) && tab) draw(); else drawSteps();
+  // an event begun here has its number now
+  const numbered = seenWaiting && seenWaiting > S.waiting.length; seenWaiting = S.waiting.length;
+  if (tab && ((changed && tab !== "posts") || arrived || numbered) && tab !== "social") draw(); else drawSteps();
   clearTimeout(timer);
   timer = setTimeout(poll, j ? 1000 : 5000);
 }
@@ -81,7 +95,7 @@ function drawSteps() {
       buttons: e ? [["All events", () => choose(null), true]] : [] },
     { n: 2, title: "Search and save posts", done: n > 0, words: !!e,
       what: !e ? "Choose an event first." : n ? `${plural(n, "post")} saved (` + Object.entries(bySite).map(([k, v]) => `${v} from ${SITE[k] || k}`).join(", ") + ")."
-        : "No posts saved yet. Each platform opens in its own window.",
+        : "No posts saved yet. X, TikTok and YouTube open in Social Sources; the others in a window of their own.",
       buttons: [], platforms: !!e, off: !e },
     { n: 3, title: "Read the saved posts", done: n > 0 && read === n,
       what: !e ? "Choose an event first." : !n ? "Save posts first." : `${read} of ${plural(n, "post")} read.`,
@@ -109,7 +123,7 @@ function drawSteps() {
       x.words ? wordsInput(e) : null,
       x.platforms ? h("div", { class: "row platforms" }, h("span", { class: "small soft" }, "Search on:"),
         platforms().map(p => h("button", { class: x.n === next ? "primary" : null, disabled: j ? true : null,
-          title: `Opens ${SITE[p]}'s own search in its own window`, onclick: () => browse(e.id, p) }, SITE[p]))) : null,
+          title: S.social.includes(p) ? `Opens ${SITE[p]}'s own search in Social Sources` : `Opens ${SITE[p]}'s own search in its own window`, onclick: () => browse(e.id, p) }, SITE[p]))) : null,
       x.buttons.length ? h("div", { class: "row" }, x.buttons.map(([label, fn, always]) => h("button", {
         class: x.n === next ? "primary" : null, disabled: (x.off && !always) || (j && !always) ? true : null,
         title: j && !always ? `Wait for “${j.name}” to finish` : null, onclick: fn }, label))) : null);
@@ -136,6 +150,7 @@ async function sendToStage3() {
 async function browse(eventId, site) {
   const e = D.events.find(x => x.id === eventId);
   const words = wordsFor[eventId] ?? e.search_words;
+  if (S && S.social.includes(site)) return Social.from(e, site, words);
   try {
     await api("/api/browse", { event_id: eventId, site, words });
     say(jobEl, `${SITE[site]}'s own search opened in its own window. Posts you save there appear below.`);
@@ -156,28 +171,47 @@ function countBadge(e, small) {
 }
 
 function list() {
-  if (!D.events.length) return fill(view, clavisNote(), h("p", { class: "soft" }, "No events from Stage 1 yet. In Stage 1, use step 4, “Send to Stages 2 and 3”."), unfiled());
-  fill(view, clavisNote(),
-    h("p", { class: "small soft" }, `${plural(D.events.length, "event")} from Stage 1, sent ${short(S && S.inbox.made_at, true)}. Newest first, by each story's latest report.`),
+  const other = h("p", { class: "small" }, "You do not need an event to begin: ", h("button", { class: "small", onclick: () => T.pick("social") }, "Open Social Sources"));
+  if (!D.events.length) return fill(view, clavisNote(), h("p", { class: "soft" }, "No events from Stage 1 yet. In Stage 1, use step 4, “Send to Stages 2 and 3”."), other, waitingNote());
+  fill(view, clavisNote(), waitingNote(),
+    h("p", { class: "small soft" }, S && S.inbox.made_at ? `${plural(D.events.length, "event")}, from Stage 1's list sent ${short(S.inbox.made_at, true)}. Newest first, by each story's latest report.` : plural(D.events.length, "event") + "."),
     h("table", { class: "pick" }, h("tr", {}, h("th", {}, "Outlets"), h("th", {}, "Event"), h("th", {}, "Saved posts"), h("th", {}, "Brief"), h("th")),
       D.events.map(e => {
         const n = e.captures.length;
         return h("tr", { onclick: () => choose(e.id) },
           h("td", { class: "fit" }, countBadge(e, true)),
-          h("td", {}, h("strong", {}, e.title), titleNote(e),
+          h("td", {}, h("strong", {}, e.title), titleNote(e), fromSocial(e),
             h("div", { class: "small soft" }, (e.outlets || []).map(outletAt).join(" · "), e.last_seen ? ` · latest ${short(e.last_seen, true)}` : "")),
           h("td", { class: "small nowrap" }, n ? plural(n, "post") : "none yet"),
           h("td", { class: "small nowrap" }, e.brief ? "written " + short(e.brief.made_at) : "not yet"),
           h("td", { class: "fit" }, h("button", { onclick: ev => { ev.stopPropagation(); choose(e.id); } }, "Open")));
       })),
-    unfiled(),
+    other,
     h("p", { class: "small soft" }, "Saved posts reach Stage 3 (Review and writing) when you send them: step 5. ",
       h("button", { class: "small", onclick: sendToStage3 }, "Send to Stage 3 now")));
 }
 
-function unfiled() {
-  return D.unfiled.length ? h("div", { class: "panel" }, h("h3", {}, "Saved posts not linked to an event"),
-    D.unfiled.map(c => captureRow(c, D.events))) : null;
+// an event that began from posts says so until Stage 1 finds a news report of it: a post is not news evidence
+const fromSocial = e => e.origin === "social" && !e.outlet_count ? h("div", {}, h("span", { class: "chip warn", title: "No news report of it has been found yet. A post is not news evidence." }, "began from social media"),
+  h("span", { class: "small soft" }, " no news report found yet")) : null;
+const waitingNote = () => D.waiting.length ? h("div", { class: "status" }, D.waiting.map(w => h("div", {}, `“${w.title}” waits for its number from Stage 1. It appears by itself.`))) : null;
+
+// ---------------------------------------------------------------- every saved post, with or without an event
+const picked = new Set();
+let only = "all";
+function savedPosts() {
+  for (const id of [...picked]) if (!D.posts.some(p => p.id === id)) picked.delete(id);
+  const loose = D.posts.filter(p => !p.events.length).length;
+  const kinds = [["all", `All posts (${D.posts.length})`], ["loose", `Without an event (${loose})`], ...Object.entries(SITE).filter(([k]) => D.posts.some(p => p.platform === k)).map(([k, n]) => [k, "From " + n])];
+  if (!kinds.some(([k]) => k === only)) only = "all";
+  const rows = D.posts.filter(p => only === "all" || (only === "loose" ? !p.events.length : p.platform === only));
+  const count = h("span", {}, plural(picked.size, "post") + " chosen");
+  const tick = (id, on) => { on ? picked.add(id) : picked.delete(id); fill(count, plural(picked.size, "post") + " chosen"); };
+  fill(view, waitingNote(),
+    h("div", { class: "row" }, h("label", { class: "row small" }, "Show", h("select", { id: "only", onchange: ev => { only = ev.target.value; savedPosts(); } }, kinds.map(([k, n]) => h("option", { value: k, selected: k === only }, n)))),
+      h("span", { class: "grow" }), D.posts.length ? [count, postActions(() => [...picked], () => { picked.clear(); savedPosts(); })] : null),
+    rows.length ? rows.map(c => captureRow(c, null, tick)) : h("p", { class: "soft" }, D.posts.length ? "No posts of this kind." : "No posts saved yet. Open Social Sources, or add one by hand below."),
+    addByHand(null));
 }
 
 // ---------------------------------------------------------------- one event's workspace
@@ -186,15 +220,15 @@ function workspace(e) {
   fill(view,
     h("button", { class: "link", onclick: () => choose(null) }, "← All events"),
     h("div", { class: "panel" }, h("div", { class: "event-head" }, countBadge(e),
-      h("div", { class: "grow" }, h("h2", {}, e.title), titleNote(e),
+      h("div", { class: "grow" }, h("h2", {}, e.title), titleNote(e), fromSocial(e),
         h("div", {}, (e.outlets || []).map(o => h("span", { class: "chip", title: o.domain }, outletAt(o)))),
         h("div", { class: "small soft" }, e.first_seen && e.last_seen && e.first_seen !== e.last_seen
           ? `First reported ${short(e.first_seen, true)}, latest ${short(e.last_seen, true)}` : e.first_seen ? `Reported ${short(e.first_seen, true)}` : ""),
         newsLine(e), reports(e)))),
     clavisNote(),
     h("h2", {}, `Saved posts (${n})`),
-    n ? e.captures.map(c => captureRow(c, D.events))
-      : h("p", { class: "small soft" }, "None yet. Use step 2 above: Clavis opens the site's own search. Sign in with your own account if you wish, select the words you want to keep, and press Save in Clavis's panel. You choose every post."),
+    n ? e.captures.map(c => captureRow(c, e))
+      : h("p", { class: "small soft" }, "None yet. Use step 2 above to open a platform's own search. Sign in with your own account if you wish, select the words you want to keep, and press “Save to Othello”. You choose every post."),
     addByHand(e),
     e.brief ? brief(e.brief, namesFor(e)) : null);
 }
@@ -209,6 +243,8 @@ function reports(e) {
 // what Stage 1 found in the news, so posts can be compared with it
 function newsLine(e) {
   const claims = e.claims || [], comp = e.comparison, nm = namesFor(e);
+  if (e.origin === "social" && !(e.articles || []).length) return h("div", { class: "small" }, `Begun from social media by ${e.started_by || "a person"}, ${short(e.started_at, true)}. No news report of it has been found yet, and a post is not news evidence. `
+    + (e.not_sent_on ? "It is in Stage 1 now: research it there, then use Stage 1's step 4 to send it on to Stage 3 as well." : "Research it in Stage 1, then send the events again."));
   if (!claims.length) return h("div", { class: "small" }, "Not researched in Stage 1 yet, so the posts cannot be compared with news claims. Research it in Stage 1, then send the events again.");
   const outlets = new Set(claims.map(c => c.outlet)).size;
   const conflicts = comp ? (comp.conflicts || []) : [], agreed = comp ? (comp.agreed || []) : [];
@@ -220,21 +256,31 @@ function newsLine(e) {
     !comp ? h("ul", {}, claims.slice(0, 20).map(c => h("li", {}, outletChip(nm, c.outlet), c.text))) : null);
 }
 
-function captureRow(c, all) {
-  const r = c.reading, nm = namesFor(all.find(e => e.id === c.event_id));
-  const mover = c.event_id === null ? h("select", { onchange: async ev => { await api("/api/captures/move", { id: c.id, event_id: Number(ev.target.value) }); draw(); } },
-    h("option", {}, "Link to an event…"), all.map(e => h("option", { value: e.id }, e.title.slice(0, 70)))) : null;
+// One post. In an event's workspace (e) it shows its reading for that event; in the list of all posts (tick) it can be
+// chosen, and shows the events it belongs to.
+function captureRow(c, e, tick) {
+  const r = c.reading, nm = namesFor(e), on = c.comment_on;
+  const eventChip = id => { const x = D.events.find(y => y.id === id), t = x ? x.title : "Event " + id;
+    return h("span", { class: "chip" }, x ? h("button", { class: "link small", title: t, onclick: () => choose(id) }, t.length > 48 ? t.slice(0, 47) + "…" : t) : t,
+      h("button", { class: "link small", title: "Detach this post from the event", "aria-label": "Detach from " + t, onclick: () => detach(c.id, id) }, " ✕")); };
   return h("div", { class: "version" },
-    h("div", { class: "row small" }, h("span", { class: "chip" }, SITE[c.platform] || c.platform), c.handle ? h("strong", {}, c.handle) : authorInput(c), link(c.url, "open the post"),
-      h("span", { class: "soft" }, "saved by " + c.by + " · " + short(c.saved_at)), h("span", { class: "grow" }), mover,
-      h("button", { onclick: async () => { await api("/api/captures/remove", { id: c.id }); draw(); } }, "Remove")),
+    h("div", { class: "row small" }, tick ? h("input", { type: "checkbox", "aria-label": "Choose this post", checked: picked.has(c.id), onchange: ev => tick(c.id, ev.target.checked) }) : null, h("span", { class: "chip" }, SITE[c.platform] || c.platform), c.handle ? h("strong", {}, c.handle) : authorInput(c), link(c.url, "open the post"),
+      h("span", { class: "soft" }, "saved by " + c.by + " · " + short(c.saved_at)), c.posted_at ? h("span", { class: "soft", title: "As the platform's embed address gives it" }, "posted " + c.posted_at) : null, h("span", { class: "grow" }),
+      e ? h("button", { title: "The post stays saved, without this event", onclick: () => detach(c.id, e.id) }, "Detach") : null,
+      h("button", { title: "Removes the post from Othello and from every event", onclick: async () => { try { await api("/api/captures/remove", { id: c.id }); } catch (err) { say(jobEl, err.message, true); } draw(); } }, "Remove")),
+    on ? h("div", { class: "small soft" }, "A comment under ", on.title ? `“${on.title}”` : "a post", on.author ? " by " + on.author : "") : null,
+    tick ? h("div", { class: "small" }, c.events.length ? c.events.map(eventChip) : h("span", { class: "soft" }, "No event yet")) : null,
     c.selected ? h("blockquote", {}, c.selected.length > 600 ? c.selected.slice(0, 600) + "…" : c.selected) : h("div", { class: "small soft" }, c.title || ""),
     c.note ? h("div", { class: "small" }, "Your note: " + c.note) : null,
     c.picture ? h("div", { class: "small soft" }, "A screenshot is attached.") : null,
     r ? h("div", { class: "small" }, h("span", { class: "chip" }, r.stance), h("span", { class: "chip" }, r.sentiment), h("span", { class: "chip" }, r.perspective),
       r.firsthand ? h("span", { class: "chip ok" }, "says they saw it") : null,
       (r.links_to_news || []).map(l => h("div", {}, `${l.relation} the news claim: “${l.news}” (${nm(l.outlet)})`)),
-      r.new_information ? h("div", {}, "New: " + r.new_information) : null) : h("div", { class: "small soft" }, "Not read yet."));
+      r.new_information ? h("div", {}, "New: " + r.new_information) : null) : e ? h("div", { class: "small soft" }, "Not read yet.") : null);
+}
+async function detach(id, eventId) {
+  try { await api("/api/posts/detach", { id, event_id: eventId }); } catch (err) { say(jobEl, err.message, true); }
+  draw();
 }
 
 // YouTube videos and Reddit posts do not show their author in the address: the person writes it as the post shows it
@@ -249,12 +295,14 @@ function addByHand(e) {
   const words = h("textarea", { placeholder: "The words you want to keep from it (optional)" });
   const note = h("input", { class: "grow", placeholder: "Your note (optional)" });
   const file = h("input", { type: "file", accept: "image/*" });
+  const whose = h("select", { "aria-label": "Whose words these are" }, h("option", { value: "" }, "The post's own words"), h("option", { value: "comment" }, "Someone else's comment"));
+  const author = h("input", { placeholder: "Author, as shown (if the link does not say)", "aria-label": "Author" });
   return h("details", {}, h("summary", { class: "small" }, "Add a post by hand (a link, words, or a screenshot)"),
-    h("div", { class: "panel" }, url, words, h("div", { class: "row" }, note, file,
+    h("div", { class: "panel" }, url, words, h("div", { class: "row" }, whose, author), h("div", { class: "row" }, note, file,
       h("button", { onclick: async () => {
-        const body = { event_id: e.id, url: url.value, selected: words.value, note: note.value };
+        const body = { event_id: e ? e.id : null, url: url.value, selected: words.value, note: note.value, comment: whose.value === "comment", handle: author.value || null };
         if (file.files[0]) body.picture_b64 = await toB64(file.files[0]);
-        try { await api("/api/captures", body); draw(); } catch (err) { say(jobEl, err.message, true); }
+        try { const got = await api("/api/captures", body); say(jobEl, got.duplicate ? "That post was already saved" + (got.attached ? "; it is now attached to this event too." : got.added.length ? "; what was new was added to it." : ".") : "Saved."); draw(); } catch (err) { say(jobEl, err.message, true); }
       } }, "Add"))));
 }
 
