@@ -364,7 +364,7 @@ anti-bot browser services. Othello's model sees only the text Clavis was allowed
 `packaging/othello_v2.spec`. The workflow `.github/workflows/build-v2.yml` runs it on GitHub's machines for a Mac
 with an Apple chip, an Intel Mac and Windows, whenever this branch changes, and publishes the downloads as a
 **pre-release** (a test build, as Othello v1's releases are), under its own tag. A new test build is published when `RELEASE` in
-`v2/__init__.py` is raised (for example from `test.1` to `test.2`).
+`v2/__init__.py` is raised (for example from `test.2` to `test.3`).
 
 * **Clavis Othello is a second program in the same download.** It shares Othello's libraries, so little is packed twice. On Windows it has its
   own entry in the Start menu. On a Mac the download also holds `Clavis Othello.app`, for opening it alone. Its files go in at
