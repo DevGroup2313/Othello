@@ -116,7 +116,8 @@ const whence = a => h("span", { class: "soft" }, " · ", a.headline_language || 
 function correctTranslation(a, text, save) {
   const open = h("button", { class: "link small", onclick: () => {
     const box = h("input", { class: "grow", value: a.headline_en || "", "aria-label": "The headline in English" });
-    open.replaceWith(h("span", { class: "row" }, box, h("button", { class: "small", onclick: () => save(text, box.value) }, "Save")));
+    open.replaceWith(h("span", { class: "row" }, box, aiDraft(box, "english", text, () => ({ text })),
+      h("button", { class: "small", onclick: () => { save(text, box.value, aiModel("english", text)); aiSaved("english", text); } }, "Save")));
     box.focus(); } }, a.headline_en ? "correct it" : "write it in English");
   return open;
 }
@@ -124,3 +125,63 @@ function correctTranslation(a, text, save) {
 const titleNote = e => e.title_original ? h("div", { class: "small soft" }, "Original: ", h("span", { dir: "auto" }, e.title_original), " · " + (e.title_language || "")) : null;
 const outletAt = o => outletName(o) + " · " + (o.country || "country unknown");
 const outletChip = (nm, d) => h("span", { class: "chip", title: d }, nm(d));
+
+// ---------------------------------------------------------------- "Draft with AI"
+// A model writes a first draft into one box, and the words appear as it writes. Nothing is saved: the person reads and
+// changes the text, then saves as always. What is known of a draft is kept here, so it survives a redraw of the page.
+const aiDrafts = new Map();           // "field:key" -> {id, busy, note, text, before, model, error}
+const aiKey = (field, key) => field + ":" + (key ?? "");
+function aiDraft(box, field, key, data) {
+  const k = aiKey(field, key), d = aiDrafts.get(k) || {};
+  aiDrafts.set(k, d);
+  const button = h("button", { type: "button", class: "small ai", title: "A model writes a first draft here. You read it and change it before you save.", onclick: () => start() }, "Draft with AI");
+  const line = h("span", { class: "small ai-line", role: "status" });
+  d.put = text => { box.value = text; box.dispatchEvent(new Event("input")); box.scrollTop = box.scrollHeight; };
+  d.show = () => {
+    box.readOnly = !!d.busy; button.disabled = !!d.busy; box.classList.toggle("writing", !!d.busy);
+    line.classList.toggle("bad", !!d.error);
+    fill(line, d.busy ? (d.text ? "Writing…" : (d.note || "Asking the model") + "…")
+      : d.error ? [d.error, d.text ? " What it had written is in the box." : null, d.text ? back() : null]
+      : d.model ? [`Drafted by ${d.model}. Read it and change it before you save. `, back()] : null);
+  };
+  const back = () => h("button", { type: "button", class: "link small", onclick: () => { d.put(d.before || ""); d.model = d.error = d.text = null; d.show(); } }, d.before ? "Put back what was there" : "Clear it");
+  async function start() {
+    Object.assign(d, { busy: true, before: box.value, text: "", note: null, model: null, error: null });
+    d.show();
+    try { d.id = (await api("/api/ai-draft", { field, key: String(key ?? ""), now: d.before, ...(data ? data() : {}) })).id; }
+    catch (e) { Object.assign(d, { busy: false, error: e.message }); return d.show(); }
+    aiFollow(d, 0);
+  }
+  box.addEventListener("input", () => { if (!d.busy && (d.model || d.error)) d.text = box.value; });
+  if (d.text) box.value = d.text;       // the page was drawn again meanwhile
+  d.show();
+  return h("span", { class: "row ai-draft" }, button, line);
+}
+async function aiFollow(d, missed) {
+  let r = null;
+  try { r = await api("/api/ai-draft"); missed = 0; } catch (e) { if (++missed > 10) Object.assign(d, { busy: false, error: e.message }); }
+  if (r) {
+    const mine = r.last && r.last.id === d.id ? r.last : r.current && r.current.id === d.id ? r.current : null;
+    if (!mine) Object.assign(d, { busy: false, error: "The draft was lost, because this stage was started again. Press “Draft with AI” once more." });
+    else {
+      d.note = mine.message;
+      if (mine.text && mine.text !== d.text) { d.text = mine.text; d.put(d.text); }
+      if (mine.status === "done") { Object.assign(d, { busy: false, text: mine.result.text, model: mine.result.model }); d.put(d.text);
+        if (mine.result.cut_off) d.model += " (it reached its length limit, so the end is missing)"; }
+      if (mine.status === "failed") Object.assign(d, { busy: false, error: mine.error });
+    }
+  }
+  d.show();
+  if (d.busy) setTimeout(() => aiFollow(d, missed), 200);
+}
+// for saving: which model drafted what stands in the box (null if none), and forgetting the draft once it is saved
+const aiModel = (field, key) => (aiDrafts.get(aiKey(field, key)) || {}).model || null;
+const aiSaved = (field, key) => { aiDrafts.delete(aiKey(field, key)); };
+
+// one line of a stage's record. An AI draft shows its model and version, with the exact prompt folded under it.
+function recordDetails(e) {
+  const d = e.details || {};
+  if (e.action !== "ai_draft") return JSON.stringify(d);
+  return [`${d.box}: drafted by ${d.model}. Version: ${d.version}.` + (d.event ? ` Event ${d.event}.` : ""),
+    h("details", {}, h("summary", {}, "The prompt, and what the model wrote"), h("pre", { class: "prompt" }, d.prompt.system + "\n\n" + d.prompt.user), h("pre", { class: "prompt" }, d.text))];
+}

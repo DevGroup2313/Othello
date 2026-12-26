@@ -1,4 +1,7 @@
 "use strict";
+const collectEl = document.getElementById("collect");
+let seenCollect, collectTimer = null, typed = false;     // typed: words in the view that a redraw would lose
+try { var closedCollect = sessionStorage.getItem("collect-closed"); } catch (e) { /* private window */ }
 const view = document.getElementById("view"), jobEl = document.getElementById("job"), stepsEl = document.getElementById("steps");
 let tab = null, S = null, timer = null, seenJob, focusEvent = null;
 let NAMES = {};   // outlet web address -> the name you typed for its feed
@@ -7,12 +10,25 @@ const T = tabs(document.getElementById("tabs"), [["sources", "Sources"], ["event
 
 async function draw() {
   const asked = tab;
+  typed = false;
   try { await ({ sources, events, outlets, headlines, record }[asked])(); }
   catch (e) { fill(view, h("div", { class: "status bad" }, e.message)); }
   if (tab !== asked) return draw();    // another tab was chosen while this one was being drawn: that one is shown
 }
 
 // start a piece of background work; the page follows it until it ends
+async function collect() {
+  try { await api("/api/collect", {}); } catch (e) { return say(jobEl, e.message, true); }
+  poll();
+}
+view.addEventListener("input", () => { typed = true; });
+// what is in the view is out of date: it is drawn again, unless that would lose what someone is typing in it
+function refresh() {
+  if (!tab) return;
+  if (typed) say(jobEl, "There is something new here. The page was not refreshed, to keep what you are typing. Choose its tab again to see it.");
+  else draw();
+}
+
 async function run(path, body) {
   try { await api(path, body); } catch (e) { return say(jobEl, e.message, true); }
   poll();
@@ -42,7 +58,8 @@ async function poll() {
   }
   const changed = seenJob !== undefined && key !== seenJob;
   seenJob = key;
-  if (changed && tab) draw();
+  drawCollect();
+  if (changed) refresh();
   clearTimeout(timer);
   timer = setTimeout(poll, j ? 1000 : 5000);
 }
@@ -73,7 +90,7 @@ function drawSteps() {
       what: !s.sources.length ? "Add a news feed under Sources first."
         : col ? `${short(col.at)}: ${col.new} new of ${col.seen} from ${plural(col.sources, "source")}${col.problems ? `, ${plural(col.problems, "problem")} (see Sources)` : ""}`
         : `${plural(s.sources.length, "source")} ready, not collected yet.`,
-      button: s.sources.length ? ["Collect headlines", () => run("/api/collect", {})] : ["Add a source", () => T.pick("sources")] },
+      button: s.sources.length ? ["Collect headlines", collect] : ["Add a source", () => T.pick("sources")] },
     { n: 2, title: "Find events", done: !!ov,
       what: ov ? `${plural(c.events, "event")} so far; last looked ${short(ov.at)}${ov.at < (col || {}).at ? ", before the latest headlines" : ""}.`
         : col ? "Group headlines that several outlets published." : "Collect headlines first.",
@@ -87,15 +104,62 @@ function drawSteps() {
       button: ["Send on", sendToStage2], off: !c.events },
   ];
   fill(stepsEl, steps.map(x => {
-    const running = j && j.step === x.n;
+    const gathering = s.collecting.current, running = (j && j.step === x.n) || (gathering && x.n === 1);
+    // while headlines are collected only collecting itself and grouping them wait: the rest goes on
+    const held = x.n === 1 ? gathering || j : x.n === 2 ? j || gathering : j;
     const [label, fn] = x.button;
     return h("li", { class: "step" + (running ? " running" : x.n === next ? " next" : x.done ? " done" : "") },
       h("div", { class: "head" }, h("span", { class: "num" }, x.done && !running && x.n !== next ? "✓" : String(x.n)), x.title),
       running ? h("div", { class: "tag" }, "Running now") : x.n === next ? h("div", { class: "tag" }, "Next step") : null,
       h("div", { class: "what" }, x.what),
-      h("button", { class: x.n === next ? "primary" : null, disabled: x.off || (j && !x.always) ? true : null,
-        title: j && !x.always ? `Wait for “${j.name}” to finish` : null, onclick: fn }, label));
+      h("button", { class: x.n === next ? "primary" : null, disabled: x.off || (held && !x.always) ? true : null,
+        title: held && !x.always ? `Wait for “${held.name}” to finish` : null, onclick: fn }, label));
   }));
+}
+
+// ---------------------------------------------------------------- the progress of a collection
+// Its own panel, under the steps: what is read now, a bar for the whole run and running counts; then a summary that
+// stays until it is closed. It is changed in place, so nothing else on the page moves or is drawn again.
+async function followCollect() {
+  clearTimeout(collectTimer);
+  try { S.collecting = await api("/api/collecting"); } catch (e) { /* poll says what is wrong */ }
+  if (!S.collecting.current) return poll();
+  drawCollect();
+}
+
+function drawCollect() {
+  clearTimeout(collectTimer);
+  const c = S.collecting.current, l = S.collecting.last, id = c ? c.id : null;
+  if (seenCollect !== undefined && seenCollect && !id) refresh();
+  seenCollect = id;
+  const x = c || l;
+  if (!x || (!c && closedCollect === x.id)) { collectEl.className = "hidden"; return; }
+  const r = c || { ...l, ...(l.result || {}) }, errors = r.errors || [], broken = !c && l.status === "failed";
+  const dup = c ? c.duplicates || 0 : l.result ? l.result.seen - l.result.new : l.duplicates || 0, n = r.of || 0;
+  const allFailed = !c && !broken && n > 0 && errors.length >= n;
+  const pct = c ? (c.total ? Math.min(100, Math.round(100 * c.done / c.total)) : 0) : broken ? Math.round(100 * (l.done || 0) / (l.total || 1)) : 100;
+  const names = errors.map(e => e.source).join(", ");
+  const title = c ? (c.source ? `Collecting ${c.source}, ${c.nth} of ${n}` : c.phase === "languages" ? "All sources are read. Now the languages of the new headlines" : "Starting to collect")
+    : broken ? `Collecting stopped${l.source ? " at " + l.source : ""}` : allFailed ? "Collecting failed: no source could be read"
+    : errors.length ? `Finished, but ${errors.length} of ${plural(n, "source")} failed: ${names}` : `Finished: ${plural(n, "source")} read, no errors`;
+  const stat = (k, v, bad) => h("div", { class: "stat" + (bad && v ? " bad" : "") }, h("strong", {}, v.toLocaleString()), h("span", {}, k));
+  const bar = h("div", { class: "bar", role: "progressbar", "aria-valuemin": 0, "aria-valuemax": 100, "aria-valuenow": pct, "aria-label": "Progress of the whole run" }, h("div"));
+  bar.firstChild.style.width = pct + "%";
+  const wasOpen = !!collectEl.querySelector("details[open]");
+  collectEl.className = "panel collect " + (c ? "running" : broken || allFailed ? "failed" : errors.length ? "partly" : "finished");
+  fill(collectEl,
+    h("div", { class: "row" }, h("strong", { class: "grow", role: "status" }, c ? "" : broken || allFailed ? "✕ " : errors.length ? "! " : "✓ ", title), c ? h("span", { class: "small soft" }, pct + "%")
+      : h("button", { class: "small", onclick: () => { closedCollect = x.id; try { sessionStorage.setItem("collect-closed", x.id); } catch (e) { /* private window */ } drawCollect(); } }, "Close")),
+    bar,
+    h("div", { class: "stats" }, stat("headlines collected", r.new || 0), stat("duplicates skipped", dup), stat(errors.length === 1 ? "error" : "errors", errors.length, true),
+      !c && l.result && l.result.translated ? stat("translated into English", l.result.translated) : null),
+    broken ? h("p", { class: "bad" }, l.error + " What was collected before this is kept.") : null,
+    errors.length ? h("ul", { class: "small bad" }, errors.map(e => h("li", {}, h("strong", {}, e.source), ": " + e.error))) : null,
+    !c && l.result && l.result.problem ? h("p", { class: "small soft" }, "Translation: " + l.result.problem) : null,
+    (r.read || []).length ? h("details", { class: "small", open: wasOpen || null }, h("summary", {}, `Sources read so far: ${r.read.length} of ${n}`.replace(c ? "" : " so far", "")),
+      h("ul", {}, r.read.map(s => h("li", {}, s.source + ": ", s.failed ? h("span", { class: "bad" }, "failed") : `${s.new} new, ${plural(s.duplicates, "duplicate")}`)))) : null,
+    c ? h("div", { class: "small soft" }, "You can go on working in Othello meanwhile.") : null);
+  if (c) collectTimer = setTimeout(followCollect, 500);
 }
 
 async function sendToStage2() {
@@ -224,10 +288,10 @@ function comparison(c, e, nm) {
 
 function addClaim(e, nm) {
   const art = h("select", {}, e.articles.map(a => h("option", { value: a.id }, nm(a.outlet) + ": " + (a.headline_en || a.headline).slice(0, 60))));
-  const text = h("input", { class: "grow", placeholder: "The claim, in your words" }), num = h("input", { placeholder: "Figure (optional)" });
+  const text = h("input", { class: "grow", placeholder: "The claim, in your words" }), ai = aiDraft(text, "claim", e.id, () => ({ event_id: e.id, article_id: Number(art.value) })), num = h("input", { placeholder: "Figure (optional)" });
   return h("div", { class: "row" }, art, text, num, h("button", { onclick: async () => {
     if (!text.value.trim()) return;
-    await api("/api/claims", { event_id: e.id, article_id: Number(art.value), text: text.value, number: num.value || null }); draw(); } }, "Add a claim"));
+    await api("/api/claims", { event_id: e.id, article_id: Number(art.value), text: text.value, number: num.value || null, drafted_by: aiModel("claim", e.id) }); aiSaved("claim", e.id); draw(); } }, "Add a claim"), ai);
 }
 
 // ---------------------------------------------------------------- outlet profiles
@@ -266,20 +330,20 @@ function outletEdit(o) {
   const notes = h("textarea", { placeholder: "Your notes on this outlet" });
   notes.value = o.notes || "";
   return h("details", { class: "small" }, h("summary", {}, o.owner_group || o.notes ? "Edit country, owner and notes" : "Add country, owner or notes"),
-    h("div", { class: "panel" }, country, owner, notes, h("button", { onclick: async () => {
-      await api("/api/outlets/update", { id: o.id, country: country.value, owner_group: owner.value, notes: notes.value }); say(jobEl, "Saved."); draw(); } }, "Save")));
+    h("div", { class: "panel" }, country, owner, notes, aiDraft(notes, "outlet", o.id, () => ({ id: o.id })), h("button", { onclick: async () => {
+      await api("/api/outlets/update", { id: o.id, country: country.value, owner_group: owner.value, notes: notes.value, drafted_by: aiModel("outlet", o.id) }); aiSaved("outlet", o.id); say(jobEl, "Saved."); draw(); } }, "Save")));
 }
 
 // ---------------------------------------------------------------- headlines
-async function correct(text, en) {
-  try { await api("/api/headlines/correct", { text, en }); say(jobEl, en.trim() ? "Saved: your translation is shown from now on." : "Removed: the machine will translate it again."); } catch (e) { say(jobEl, e.message, true); }
+async function correct(text, en, drafted_by) {
+  try { await api("/api/headlines/correct", { text, en, drafted_by }); say(jobEl, en.trim() ? "Saved: your translation is shown from now on." : "Removed: the machine will translate it again."); } catch (e) { say(jobEl, e.message, true); }
   draw();
 }
 
 // how many headlines are in other languages, and what to do when the translator is not on this computer
 function languagesLine() {
   const w = S && S.headlines; if (!w || !w.other) return null;
-  const busy = S.jobs && S.jobs.running;
+  const busy = !!(S.jobs.current || S.collecting.current);
   return h("div", { class: "panel small" }, `${plural(w.other, "headline")} in other languages: ${w.translated} translated into English on this computer`, w.waiting ? `, ${w.waiting} waiting. ` : ".",
     w.waiting ? [h("button", { class: "small", disabled: busy || null, onclick: () => run("/api/headlines", {}) }, "Translate the waiting headlines"),
       h("span", { class: "soft" }, " If they stay waiting, an admin can download the translator in Settings, under Models on this computer.")] : null);
@@ -299,7 +363,7 @@ async function headlines() {
 async function record() {
   const r = await api("/api/record");
   fill(view, h("p", { class: "soft" }, r.check.ok ? `Stage 1's record is unbroken (${r.check.entries} entries).` : `The record was changed at line ${r.check.first_bad_line}.`),
-    h("table", {}, r.entries.map(e => h("tr", {}, h("td", { class: "small" }, when(e.at)), h("td", {}, e.who), h("td", {}, e.action), h("td", { class: "small soft" }, JSON.stringify(e.details))))));
+    h("table", {}, r.entries.map(e => h("tr", {}, h("td", { class: "small" }, when(e.at)), h("td", {}, e.who), h("td", {}, e.action), h("td", { class: "small soft" }, recordDetails(e))))));
 }
 
 poll().finally(() => T.pick(T.start));   // the state first, so the first view knows what is running

@@ -137,7 +137,7 @@ function wordsInput(e) {
   box.addEventListener("input", () => { wordsFor[e.id] = box.value; fitWords(box); });
   box.addEventListener("keydown", ev => { if (ev.key === "Enter") { ev.preventDefault(); browse(e.id, "x"); } });
   requestAnimationFrame(() => fitWords(box));
-  return h("label", { class: "words" }, h("span", {}, "Search words (you can change them)"), box);
+  return [h("label", { class: "words" }, h("span", {}, "Search words (you can change them)"), box), aiDraft(box, "words", e.id, () => ({ event_id: e.id }))];
 }
 function fitWords(box) { box.style.height = "auto"; box.style.height = box.scrollHeight + 2 + "px"; }
 addEventListener("resize", () => { const box = document.getElementById("search-words"); if (box) fitWords(box); });
@@ -298,11 +298,11 @@ function addByHand(e) {
   const whose = h("select", { "aria-label": "Whose words these are" }, h("option", { value: "" }, "The post's own words"), h("option", { value: "comment" }, "Someone else's comment"));
   const author = h("input", { placeholder: "Author, as shown (if the link does not say)", "aria-label": "Author" });
   return h("details", {}, h("summary", { class: "small" }, "Add a post by hand (a link, words, or a screenshot)"),
-    h("div", { class: "panel" }, url, words, h("div", { class: "row" }, whose, author), h("div", { class: "row" }, note, file,
+    h("div", { class: "panel" }, url, words, h("div", { class: "row" }, whose, author), h("div", { class: "row" }, note, aiDraft(note, "note", e ? e.id : "", () => ({ event_id: e ? e.id : null, words: words.value })), file,
       h("button", { onclick: async () => {
-        const body = { event_id: e ? e.id : null, url: url.value, selected: words.value, note: note.value, comment: whose.value === "comment", handle: author.value || null };
+        const body = { event_id: e ? e.id : null, url: url.value, selected: words.value, note: note.value, comment: whose.value === "comment", handle: author.value || null, drafted_by: note.value.trim() ? aiModel("note", e ? e.id : "") : null };
         if (file.files[0]) body.picture_b64 = await toB64(file.files[0]);
-        try { const got = await api("/api/captures", body); say(jobEl, got.duplicate ? "That post was already saved" + (got.attached ? "; it is now attached to this event too." : got.added.length ? "; what was new was added to it." : ".") : "Saved."); draw(); } catch (err) { say(jobEl, err.message, true); }
+        try { const got = await api("/api/captures", body); aiSaved("note", e ? e.id : ""); say(jobEl, got.duplicate ? "That post was already saved" + (got.attached ? "; it is now attached to this event too." : got.added.length ? "; what was new was added to it." : ".") : "Saved."); draw(); } catch (err) { say(jobEl, err.message, true); }
       } }, "Add"))));
 }
 
@@ -338,7 +338,7 @@ function brief(b, nm) {
 async function record() {
   const r = await api("/api/record");
   fill(view, h("p", { class: "soft" }, r.check.ok ? `Stage 2's record is unbroken (${r.check.entries} entries).` : `The record was changed at line ${r.check.first_bad_line}.`),
-    h("table", {}, r.entries.map(e => h("tr", {}, h("td", { class: "small" }, when(e.at)), h("td", {}, e.who), h("td", {}, e.action), h("td", { class: "small soft" }, JSON.stringify(e.details))))));
+    h("table", {}, r.entries.map(e => h("tr", {}, h("td", { class: "small" }, when(e.at)), h("td", {}, e.who), h("td", {}, e.action), h("td", { class: "small soft" }, recordDetails(e))))));
 }
 
 poll().finally(() => T.pick(T.start));   // the state first, so the first view knows what is running

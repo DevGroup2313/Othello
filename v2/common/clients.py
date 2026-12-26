@@ -97,17 +97,39 @@ class Models:
         self.sb, self.url, self.token = sandbox, url.rstrip("/"), token
 
     def chat(self, task: str, system: str, user: str, *, json_mode: bool = True, max_tokens: int = 1500,
-             temperature: float = 0.1, images: list[str] | None = None, model: str | None = None) -> dict:
+             temperature: float = 0.1, images: list[str] | None = None, model: str | None = None,
+             on_text=None, on_note=None) -> dict:
+        """on_text(everything written so far) is called while the model writes; on_note(words) while there is nothing yet
+        to show (a model being started, or waiting its turn). Without on_text the reply comes whole, at the end."""
         body = {"task": task, "system": system, "user": user, "json": json_mode, "max_tokens": max_tokens,
                 "temperature": temperature, "images": images or []}
         if model:   # a person's pick (the gateway accepts only a model already set up)
             body["model"] = model
+        if on_text is not None:
+            return self._chat_live({**body, "stream": True}, on_text, on_note)
         status, _h, raw = self.sb.fetch(self.url + "/api/models/chat", data=json.dumps(body).encode(), method="POST",
                                         headers={"X-Token": self.token, "Content-Type": "application/json"}, timeout=900)
         out = json.loads(raw or b"{}")
         if status >= 400:
             raise ServiceError(out.get("error") or f"the model gateway answered HTTP {status}")
         return out
+
+    def _chat_live(self, body: dict, on_text, on_note) -> dict:
+        try:
+            for status, line in self.sb.fetch_lines(self.url + "/api/models/chat", data=json.dumps(body).encode(), timeout=900,
+                                                    headers={"X-Token": self.token, "Content-Type": "application/json"}):
+                got = json.loads(line or b"{}")
+                if status >= 400 or got.get("error"):
+                    raise ServiceError(got.get("error") or f"the model gateway answered HTTP {status}")
+                if "text" in got:
+                    on_text(got["text"])
+                elif "note" in got and on_note:
+                    on_note(got["note"])
+                elif "done" in got:
+                    return got["done"]
+        except OSError as e:
+            raise ServiceError(f"Othello's model gateway did not answer ({e}). Close Othello and open it again.")
+        raise ServiceError("The model stopped before its answer was finished.")
 
     def headlines(self, rows: list[dict]) -> dict:
         """The language of each headline, and its English when the translator is on this computer (Stage 1 only)."""

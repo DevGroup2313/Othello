@@ -273,6 +273,32 @@ class Stage2:
                 out.append(w)
         return " ".join(out[:6])
 
+    # -------------------------------------------------- "Draft with AI": what a model is told about each box
+
+    def field_note(self, body: dict) -> dict:
+        e = self.event(int(body.get("event_id") or 0))
+        words = str(body.get("words") or "").strip()[:2000]
+        if not words:
+            raise ValueError("Put in the words of the post first: a note is drafted from them.")
+        return {"box": "Your note on a post", "one_line": True, "max_tokens": 120, "about": {"event": body.get("event_id")},
+                "ask": "One short sentence for the person's own files: what this post says, and what would need checking.",
+                "known": (f"Event: {e['title']}\n" if e else "") + f"The post's words: {words}"}
+
+    def field_title(self, body: dict) -> dict:
+        posts = [p for p in self.posts() if p["id"] in {int(i) for i in body.get("ids") or []}]
+        known = [f"- {p['platform']}: {(p['selected'] or p['title'])[:400]}" for p in posts if p["selected"] or p["title"]]
+        if not known:
+            raise ValueError("The chosen posts have no kept words, so there is nothing to draft a title from.")
+        return {"box": "The new event's title", "one_line": True, "max_tokens": 60, "known": "Posts:\n" + "\n".join(known[:12]),
+                "ask": "A neutral title of at most 12 words that says what the posts are about. The posts are not confirmed: do not state as fact what only they say."}
+
+    def field_words(self, body: dict) -> dict:
+        e = self.event(int(body.get("event_id") or 0))
+        if not e:
+            raise ValueError("Choose the event these posts are for first (“Save to”): the words are drafted from it.")
+        return {"box": "Search words", "one_line": True, "max_tokens": 60, "about": {"event": e["id"]}, "known": f"Event: {e['title']}",
+                "ask": "Three to six search words that people posting about this event would use: names, places and the thing that happened. Only the words, with spaces between them."}
+
     # -------------------------------------------------- saved posts
 
     def add_capture(self, data: dict, by: str) -> dict:
@@ -401,7 +427,7 @@ class Stage2:
         self.record.add("post_removed", by, id=post_id, platform=row[0]["platform"], url=row[0]["url"][:500])
         return {"id": post_id}
 
-    def start_event(self, title: str, ids, by: str) -> dict:
+    def start_event(self, title: str, ids, by: str, drafted: dict | None = None) -> dict:
         """An event that begins from social media. Stage 1 creates it: this stage only writes the request in its own
         folder, and the host passes it on. The number comes back the same way (take_numbers)."""
         title = " ".join(str(title or "").split())[:300]
@@ -410,7 +436,7 @@ class Stage2:
         ids = self._chosen(ids)
         request = secrets.token_hex(12)
         self.x("INSERT INTO new_events (request, title, by, at, posts) VALUES (?, ?, ?, ?, ?)", (request, title, by, now(), json.dumps(ids)))
-        self.record.add("event_started_from_social", by, title=title, posts=ids)
+        self.record.add("event_started_from_social", by, title=title, posts=ids, **(drafted or {}))
         self._write_requests()
         return {"request": request, "title": title, "event_id": None}
 

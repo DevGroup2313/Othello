@@ -15,7 +15,12 @@ from dataclasses import dataclass, field
 
 
 class ModelError(RuntimeError):
-    """A model call failed. The message is written for the person using Othello."""
+    """A model call failed. The message is written for the person using Othello. `kind` says why, where it is known:
+    "key", "rate", "network", "timeout" or "missing" (no such model)."""
+
+    def __init__(self, message: str = "", kind: str | None = None):
+        super().__init__(message)
+        self.kind = kind
 
 
 class ModelBlocked(ModelError):
@@ -52,6 +57,16 @@ _FENCE_RE = re.compile(r"^```(?:json)?\s*|\s*```$", re.I)
 
 def strip_thinking(text: str) -> str:
     return _THINK_RE.sub("", text or "").strip()
+
+
+def visible_so_far(text: str) -> str:
+    """What a person may see of a reply that is still arriving: finished thinking is left out, and so is thinking that
+    has begun and not ended (a tag cut in the middle counts as begun)."""
+    text = _THINK_RE.sub("", text or "")
+    start = text.lower().rfind("<think>")
+    if start < 0:
+        start = next((len(text) - n for n in range(min(6, len(text)), 0, -1) if "<think>".startswith(text[-n:].lower())), -1)
+    return (text if start < 0 else text[:start]).lstrip()
 
 
 def extract_json(text: str):

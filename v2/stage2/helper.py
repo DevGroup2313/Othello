@@ -14,6 +14,7 @@ from pathlib import Path
 
 from ..common import settings as stage_settings
 from ..common.clients import ServiceError
+from ..common.drafting import Drafts, begun
 from ..common.helper import Jobs, serve_forever, setup
 from .core import PLATFORMS, Stage2, known_post, platform_and_handle
 
@@ -35,6 +36,7 @@ def build(argv=None):
     args, sb, record, app, clavis, models = setup("stage2", PAGE, argv)
     jobs = Jobs(record)
     s2 = Stage2(sb, record, models, progress=jobs.progress)
+    Drafts(app, record, models, "field_draft_2", {"note": s2.field_note, "title": s2.field_title, "words": s2.field_words})
     drafts: dict[str, dict] = {}              # posts waiting for one answer: whose words were selected
     capture_key = secrets.token_urlsafe(24)   # given to Clavis with each research window; checked on every save
 
@@ -180,7 +182,7 @@ def build(argv=None):
     @app.route("POST", "/api/posts/start-event")
     def start_event(body, q):
         """Stage 1 creates the event; its number usually comes back in a few seconds."""
-        out = s2.start_event(body.get("title"), body.get("ids"), app.session.name())
+        out = s2.start_event(body.get("title"), body.get("ids"), app.session.name(), begun(body))
         end = time.time() + 8
         while out["event_id"] is None and time.time() < end:
             time.sleep(0.25)
@@ -221,7 +223,10 @@ def build(argv=None):
         post = None
         if platform_and_handle(url)[0] in SOCIAL:
             post = normalised(url, "", str(body.get("selected") or "")).get("post")
-        return s2.add_capture({**body, "post": post}, f"{app.session.name()}, by hand")
+        got = s2.add_capture({**body, "post": post}, f"{app.session.name()}, by hand")
+        if begun(body):
+            record.add("post_note", app.session.name(), post=got["id"], **begun(body))
+        return got
 
     @app.route("POST", "/api/captures/remove")
     def remove(body, q):

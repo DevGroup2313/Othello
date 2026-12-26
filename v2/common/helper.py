@@ -42,18 +42,32 @@ class Jobs:
         self.current: dict | None = None
         self.last: dict | None = None
         self._lock = threading.Lock()
+        self._n = 0
 
-    def progress(self, done: int, total: int, message: str) -> None:
+    def progress(self, done: int, total: int, message: str, **more) -> None:
+        """more: details for the page to show while the work runs, such as counts."""
         if self.current is not None:
-            self.current.update(done=done, total=total, message=message)
+            self.current.update(done=done, total=total, message=message, **more)
+
+    def text(self, text: str) -> None:
+        """What a model has written so far, for the page to show while it writes."""
+        if self.current is not None:
+            self.current["text"] = text
+
+    def note(self, message: str) -> None:
+        if self.current is not None:
+            self.current["message"] = message
 
     def start(self, name: str, fn, *args, about: dict | None = None) -> dict:
         """about: details the page may use, such as the event being researched or the step of the guided bar."""
         with self._lock:
             if self.current is not None:
                 raise ValueError(f"“{self.current['name']}” is still running. Wait for it to finish.")
-            self.current = {**(about or {}), "name": name, "started": time.strftime("%H:%M:%S"), "done": 0, "total": 0,
+            self._n += 1
+            self.current = {**(about or {}), "id": f"{int(time.time())}-{self._n}", "name": name, "started": time.strftime("%H:%M:%S"), "done": 0, "total": 0,
                             "message": "Starting"}
+
+            mine = dict(self.current)
 
         def run():
             try:
@@ -68,10 +82,16 @@ class Jobs:
             finally:
                 self.current = None
         threading.Thread(target=run, name=f"job-{name}", daemon=True).start()
-        return dict(self.current)
+        return mine
 
     def state(self) -> dict:
         return {"current": self.current, "last": self.last}
+
+    def live(self) -> dict:
+        """Only what changes while a model writes. A page asks for it several times a second."""
+        c, l = self.current, self.last
+        return {"current": c and {k: c.get(k) for k in ("id", "message", "text")},
+                "last": l and {k: l.get(k) for k in ("id", "status", "error", "text")}}
 
 
 class Session:

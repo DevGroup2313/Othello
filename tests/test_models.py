@@ -223,3 +223,52 @@ def test_service_records_calls_and_enforces_cap(db, admin):
     local = FakeProvider(lambda c: "{}", is_local=True)
     with ModelService(db, user=admin, factory=factory_for(local)) as service:
         assert service.chat("draft", {"provider": "ollama", "model": "m"}, system="s", user_text="u").text == "{}"
+
+
+# ---------------------------------------------------------------- words as they are written
+
+def _sse(*events):
+    return "".join(f"data: {json.dumps(e)}\n\n" for e in events) + "data: [DONE]\n\n"
+
+
+def test_openai_compatible_server_streams():
+    def handler(request):
+        assert json.loads(request.content)["stream"] is True
+        return httpx.Response(200, text=_sse({"model": "m-1", "choices": [{"delta": {"content": "<think>hm"}}]},
+                                             {"choices": [{"delta": {"content": "</think>Two "}}]},
+                                             {"choices": [{"delta": {"content": "words"}, "finish_reason": "stop"}]}))
+    p = OpenAICompatProvider("http://127.0.0.1:1/v1", api_key=None, offline=False, client=httpx.Client(transport=httpx.MockTransport(handler)))
+    seen = []
+    r = p.chat(model="m", system="s", user="u", on_text=seen.append)
+    assert r.text == "Two words" and r.model == "m-1"
+    assert [t for t in seen if t] == ["Two ", "Two words"] or [t.strip() for t in seen if t.strip()] == ["Two", "Two words"]
+
+
+def test_ollama_streams():
+    lines = [{"model": "q", "message": {"content": "One "}, "done": False}, {"model": "q", "message": {"content": "two"}, "done": False},
+             {"model": "q", "message": {"content": ""}, "done": True, "done_reason": "stop"}]
+    p = OllamaProvider("http://127.0.0.1:1", offline=False, client=httpx.Client(transport=httpx.MockTransport(
+        lambda request: httpx.Response(200, text="\n".join(json.dumps(x) for x in lines)))))
+    seen = []
+    assert p.chat(model="q", system="s", user="u", on_text=seen.append).text == "One two"
+    assert [t.strip() for t in seen][-1] == "One two" and len(seen) >= 2
+
+
+def test_anthropic_streams():
+    class Live:
+        text_stream = iter(["One ", "two"])
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            return False
+
+        def get_final_message(self):
+            return SimpleNamespace(stop_reason="end_turn", model="claude-haiku-4-5", content=[SimpleNamespace(type="text", text="One two")],
+                                   usage=SimpleNamespace(input_tokens=1, output_tokens=2), stop_details=None)
+    asked = {}
+    client = SimpleNamespace(beta=SimpleNamespace(messages=SimpleNamespace(stream=lambda **kw: asked.update(kw) or Live())))
+    seen = []
+    r = AnthropicProvider(api_key="k", offline=False, client=client).chat(model="claude-haiku-4-5", system="s", user="u", on_text=seen.append)
+    assert r.text == "One two" and seen[-1] == "One two" and len(seen) == 2 and asked["model"] == "claude-haiku-4-5"

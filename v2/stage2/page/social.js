@@ -28,7 +28,7 @@ const Social = (() => {
     room = h("div", { id: "social-room" });
     foot = h("div", { class: "row small", id: "social-foot" });
     el = h("div", { class: "social" },
-      h("div", { class: "row social-top" }, tabsRow, box, h("button", { onclick: search }, "Search"), h("label", { class: "row small soft" }, "Save to", target)),
+      h("div", { class: "row social-top" }, tabsRow, box, h("button", { onclick: search }, "Search"), aiDraft(box, "words", "social", () => ({ event_id: event })), h("label", { class: "row small soft" }, "Save to", target)),
       bar, strip, room, foot);
     new ResizeObserver(place).observe(room);
     addEventListener("resize", place); addEventListener("scroll", place, true);
@@ -184,7 +184,7 @@ const Social = (() => {
 
   return { draw, place,
     // step 2 of "From an event": the same view, with the event's words and the event attached
-    from(e, platform, words) { event = e.id; now = platform; view = null; if (!el) build(); box.value = words; T.pick("social"); drawTarget(); open(words); },
+    from(e, platform, words) { event = e.id; now = platform; view = null; if (!el) build(); aiSaved("words", "social"); box.value = words; T.pick("social"); drawTarget(); open(words); },
     left() { place(); } };
 })();
 
@@ -205,10 +205,11 @@ function postActions(ids, done) {
   }
   function start() {
     const title = h("input", { class: "grow", placeholder: "What happened, in a few words", "aria-label": "The new event's title" });
-    const send = () => go("/api/posts/start-event", { title: title.value }, r => r.event_id ? `“${r.title}” is now event ${r.event_id}. It is in Stage 1 too, marked “began from social media”, where the news can be searched for it.`
+    const send = () => go("/api/posts/start-event", { title: title.value, drafted_by: aiModel("title", "") }, r => r.event_id ? `“${r.title}” is now event ${r.event_id}. It is in Stage 1 too, marked “began from social media”, where the news can be searched for it.`
       : `“${r.title}” was sent to Stage 1 and waits for its number. It appears by itself.`);
     title.addEventListener("keydown", ev => { if (ev.key === "Enter") send(); });
-    fill(hold, title, h("button", { class: "primary", onclick: send }, "Start the event"), h("button", { onclick: close }, "Cancel"));
+    aiSaved("title", "");
+    fill(hold, title, aiDraft(title, "title", "", () => ({ ids: ids() })), h("button", { class: "primary", onclick: send }, "Start the event"), h("button", { onclick: close }, "Cancel"));
     title.focus();
   }
   close();

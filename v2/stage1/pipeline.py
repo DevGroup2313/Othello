@@ -55,12 +55,23 @@ class Stage1:
 
     # -------------------------------------------------- collecting
 
-    def collect(self) -> dict:
+    def collect(self, progress=None) -> dict:
+        """progress: called as the work goes on, with the source being read now and the counts so far (never a guess:
+        headlines are counted as they are kept). The last step of the bar is the translation of new headlines."""
+        progress = progress or self.progress
         finder = FeedFinder(self.sb, self.feed_pause)
         stats = {"sources": 0, "new": 0, "seen": 0, "errors": []}
         sources = self.db.all("SELECT * FROM sources WHERE enabled = 1")
+        steps, read = len(sources) + 1, []
+
+        def tell(done, message, **more):
+            progress(done, steps, message, new=stats["new"], duplicates=stats["seen"] - stats["new"],
+                     errors=list(stats["errors"]), read=list(read), of=len(sources), **more)
         for i, src in enumerate(sources):
-            self.progress(i, len(sources), f"Collecting {src['name']}")
+            label = src["name"] + (" RSS" if src["kind"] == "rss" else " (GDELT search)")
+            at = {"source": label, "nth": i + 1, "phase": "collecting"}
+            tell(i, f"{label}, {i + 1} of {len(sources)}", **at)
+            before = (stats["new"], stats["seen"])
             stats["sources"] += 1
             try:
                 if src["kind"] == "rss":
@@ -79,12 +90,15 @@ class Stage1:
                     records = [{"url": r["url"], "headline": r["title"], "published_at": r.get("date"),
                                 "time_is": "first seen by GDELT", "outlet_name": r.get("site"), "language": r.get("language")}
                                for r in found.get("results", []) if r.get("url") and r.get("title")]
-                new = 0
-                for r in records:
+                for k, r in enumerate(records):
                     _aid, made = self.db.add_article(url=r["url"], headline=r["headline"], domain=domain_of(r["url"]),
                                                      outlet_name=r.get("outlet_name"), published_at=r["published_at"],
                                                      time_is=r["time_is"], language=r.get("language"), source_id=src["id"])
-                    new += made
+                    stats["new"] += made
+                    stats["seen"] += 1
+                    if k % 10 == 9:
+                        tell(i + (k + 1) / len(records), f"{label}, {i + 1} of {len(sources)}", **at)
+                new = stats["new"] - before[0]
                 if src["kind"] == "rss" and typed and records:
                     # The feed's own title is often long ("World news | The Guardian"): the name the person typed names
                     # the site most of the feed's articles come from. A feed of many sites (no site has half) renames none.
@@ -94,23 +108,24 @@ class Stage1:
                     main, n = max(sites.items(), key=lambda kv: kv[1])
                     if n * 2 >= len(records):
                         self.db.outlet(main, typed, override=True)
-                stats["new"] += new
-                stats["seen"] += len(records)
                 status_text = f"ok: {new} new of {len(records)}"
             except Exception as e:   # one source failing never stops the others
                 status_text = f"error: {e}"
-                stats["errors"].append({"source": src["name"], "error": str(e)})
+                stats["errors"].append({"source": label, "error": str(e) or type(e).__name__})
+            read.append({"source": label, "new": stats["new"] - before[0], "duplicates": stats["seen"] - before[1] - stats["new"] + before[0],
+                         "failed": bool(stats["errors"]) and stats["errors"][-1]["source"] == label})
             self.db.run("UPDATE sources SET last_status = ?, last_run = ? WHERE id = ?", (status_text, now(), src["id"]))
-        words = self.headlines()
+        tell(len(sources), "Languages of the new headlines", source=None, phase="languages")
+        words = self.headlines(progress=lambda d, t, m: tell(len(sources) + d / max(t, 1), m, source=None, phase="languages"))
         stats["translated"] = words["translated"]
         self.record.add("collected", "system", **stats)
         self.db.step("collect", {"new": stats["new"], "seen": stats["seen"], "sources": stats["sources"],
                                  "problems": len(stats["errors"])})
-        return stats
+        return {**stats, "read": read, "problem": words["problem"]}
 
     # -------------------------------------------------- headlines in other languages (headlines only, nothing else)
 
-    def headlines(self, event_id: int | None = None) -> dict:
+    def headlines(self, event_id: int | None = None, progress=None) -> dict:
         """Says which language each new headline is in, and translates those not in English when the translator is on this
         computer: an event's first, then the newest. A headline is done once. A problem here never stops the step it is in."""
         out = {"checked": 0, "translated": 0, "waiting": 0, "problem": None}
@@ -124,7 +139,7 @@ class Stage1:
         size = 24
         for i in range(0, len(rows), size):
             part = rows[i:i + size]
-            self.progress(i, len(rows), "Headlines in other languages")
+            (progress or self.progress)(i, len(rows), "Headlines in other languages")
             try:
                 got = self.models.headlines([{"text": r["text"], "hint": r["hint"], "hint_from": r["hint_from"]} for r in part])
             except Exception as e:       # collecting and research go on without it
@@ -144,15 +159,44 @@ class Stage1:
                 break
         return out
 
-    def correct_headline(self, text: str, english: str, by: str) -> dict:
+    def correct_headline(self, text: str, english: str, by: str, drafted: dict | None = None) -> dict:
         """A person's own English for a headline takes the machine's place. An empty one asks the machine again next time."""
         english = " ".join(str(english or "").split())[:600]
         if not self.db.one("SELECT 1 FROM headlines WHERE text = ?", (text,)):
             raise ValueError("That headline is not in the list.")
         self.db.run("UPDATE headlines SET en = ?, en_by = ?, note = NULL, at = ? WHERE text = ?",
                     (english or None, by if english else None, now(), text))
-        self.record.add("headline_translation_corrected" if english else "headline_translation_removed", by, headline=text[:200])
+        self.record.add("headline_translation_corrected" if english else "headline_translation_removed", by, headline=text[:200], **(drafted or {}))
         return {"en": english or None}
+
+    # -------------------------------------------------- "Draft with AI": what a model is told about each box
+
+    def field_claim(self, body: dict) -> dict:
+        a = self.db.one("SELECT a.headline, h.en, o.name, o.domain FROM articles a JOIN outlets o ON o.id = a.outlet_id LEFT JOIN headlines h "
+                        "ON h.text = a.headline WHERE a.id = ?", (int(body.get("article_id") or 0),))
+        if not a:
+            raise ValueError("Choose an article first.")
+        return {"box": "A claim", "one_line": True, "max_tokens": 120, "about": {"event": body.get("event_id")},
+                "ask": "One plain sentence that says what this outlet's headline reports. Add nothing the headline does not say.",
+                "known": f"Outlet: {a['name'] or a['domain']}\nIts headline: {a['en'] or a['headline']}"}
+
+    def field_outlet(self, body: dict) -> dict:
+        o = next((p for p in self.profiles() if p["id"] == int(body.get("id") or 0)), None)
+        if not o:
+            raise ValueError("That outlet is not in the list.")
+        facts = [f"Outlet: {o['name'] or o['domain']}", f"Country: {o['country'] or 'not known'}", f"Owner: {o['owner_group'] or 'not known'}",
+                 f"Articles collected: {o['articles']}, in {o['events']} events", f"Events where it was first to report: {o['first_to_report']}",
+                 f"Points it agrees on with others: {o['agreed_points']}", f"Differences from most outlets a person kept: {o['outlier_points']}"]
+        return {"box": "Notes on an outlet", "max_tokens": 250, "about": {"outlet": o["domain"]}, "known": "\n".join(facts),
+                "ask": "Two or three neutral sentences that describe how this outlet has appeared in this program so far. Use the figures "
+                       "given and nothing you believe about the outlet. A difference is not proof of error."}
+
+    def field_english(self, body: dict) -> dict:
+        h = self.db.one("SELECT * FROM headlines WHERE text = ?", (str(body.get("text") or ""),))
+        if not h:
+            raise ValueError("That headline is not in the list.")
+        return {"box": "A headline in English", "one_line": True, "max_tokens": 200,
+                "ask": "Translate this headline into English. Keep names and figures exactly.", "known": f"Language: {h['language']}\nHeadline: {h['text']}"}
 
     def titled(self, event: dict) -> dict:
         """An event is named after one of its headlines: in English when there is a translation, the original kept."""

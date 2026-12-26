@@ -96,6 +96,22 @@ class Sandbox:
         """The one way a stage reaches the network: only addresses on its list."""
         return self.fetch_from(url, data=data, headers=headers, method=method, timeout=timeout, limit=limit)[:3]
 
+    def fetch_lines(self, url: str, *, data: bytes | None = None, headers: dict | None = None, timeout: float = 30.0):
+        """One line at a time as this computer's own servers send them (the model gateway's reply while it is written).
+        Gives (status, line). Only for an address on this computer, so nothing is forwarded anywhere."""
+        self.check(url)
+        u = urllib.parse.urlsplit(url)
+        if not (u.hostname == "localhost" or _is_loopback(u.hostname)):
+            raise SandboxError("only this computer's own servers are read line by line")
+        opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+        req = urllib.request.Request(url, data=data, headers=headers or {}, method="POST" if data is not None else "GET")
+        try:
+            with opener.open(req, timeout=timeout) as r:
+                for line in r:
+                    yield r.status, line
+        except urllib.error.HTTPError as e:
+            yield e.code, e.read(1_000_000)
+
     def fetch_from(self, url: str, *, data: bytes | None = None, headers: dict | None = None, method: str | None = None,
                    timeout: float = 30.0, limit: int = 20_000_000, on_redirect=None) -> tuple[int, dict, bytes, str]:
         """fetch, and the address that answered in the end. Every address a site forwards to must be on the list too;

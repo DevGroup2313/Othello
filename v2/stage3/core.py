@@ -28,6 +28,7 @@ import time
 
 from ..common import settings as stage_settings
 from ..common.clients import Models, parse_json_reply
+from ..common.drafting import begun, note_draft, partial_json, tidy
 from ..common.record import Record
 from ..common.sandbox import Sandbox
 from ..common.text import jaccard, words
@@ -127,9 +128,10 @@ def platform_of(url: str, given: str | None = None) -> str:
 
 
 class Stage3:
-    def __init__(self, sb: Sandbox, record: Record, models: Models, progress=None, who=None):
+    def __init__(self, sb: Sandbox, record: Record, models: Models, progress=None, who=None, live=None):
         self.sb, self.record, self.models = sb, record, models
         self.progress = progress or (lambda *a: None)
+        self.live = live or (lambda text: None)      # what a model has written so far, for the page to show
         self.who = who or (lambda: "a person")      # the person signed in, as the host told this stage
         self.db_path = sb.path("data", "stage3.sqlite3")
         self._local = threading.local()
@@ -386,14 +388,15 @@ class Stage3:
         self.event(eid)
         self.x("INSERT OR IGNORE INTO pieces (event_id, updated_at, updated_by) VALUES (?, ?, ?)", (eid, now(), self.who()))
 
-    def save_notes(self, eid: int, notes: str, method: str) -> dict:
+    def save_notes(self, eid: int, notes: str, method: str, drafted_by: str | None = None) -> dict:
         if method not in INPUTS:
             raise ValueError("Say how the notes were given: typed, spoken with Handy, or both.")
         self._ensure(eid)
         notes = str(notes or "")[:MAX_NOTES]
         self.x("UPDATE pieces SET notes = ?, notes_input = ?, updated_at = ?, updated_by = ? WHERE event_id = ?",
                (notes, method, now(), self.who(), eid))
-        self.record.add("notes_saved", self.who(), event=eid, words=len(notes.split()), input=method)
+        self.record.add("notes_saved", self.who(), event=eid, words=len(notes.split()), input=method,
+                        **begun({"drafted_by": drafted_by}))
         return self.piece(eid)
 
     def save_plan(self, eid: int, make: str | None, writer: str | None) -> dict:
@@ -660,21 +663,67 @@ class Stage3:
         self._need_sources(eid)
         return p
 
+    def _note(self, words: str) -> None:
+        self.progress(0, 0, words)
+
+    def _cut_off(self, reply: dict) -> str:
+        return (" The model reached its length limit, so the end is missing. Finish it yourself, or write it again."
+                if reply.get("cut_off") else "")
+
     def fact_sheet(self, eid: int) -> dict:
         p = self.can_write_fact_sheet(eid)
         e = self.event(eid)
         self.progress(0, 1, "A model is writing the fact sheet")
         user = (f"Event: {e['title']}\n\nSources:\n{self._listing(eid)}\n\nThe writer's notes:\n"
                 f"{(p.get('notes') or '').strip() or '(none: write a neutral fact sheet)'}")
-        reply = self.models.chat("fact_sheet", FACT_SYSTEM, user, max_tokens=2000, **self._pick_kw(eid, "fact_sheet"))
-        data = parse_json_reply(reply["text"])
-        if not isinstance(data, dict):
-            raise ValueError("the model did not answer in the expected form")
+        reply = self.models.chat("fact_sheet", FACT_SYSTEM, user, max_tokens=2000, on_note=self._note,
+                                 on_text=lambda t: self.live(self.live_fact_sheet(t)), **self._pick_kw(eid, "fact_sheet"))
+        try:
+            data = parse_json_reply(reply["text"])
+        except ValueError:
+            data = partial_json(reply["text"]) if reply.get("cut_off") else None    # all that was finished is kept
+        if not isinstance(data, dict) or not data:
+            raise ValueError("The model answered, but not in the form a fact sheet needs, so nothing was saved. Try again, or "
+                             "choose another model above.")
         conflicts = [s for s in self.sources(eid) if s["kind"] == "conflict" and not s.get("removed")]
         body = self.render_fact_sheet(data, set(self.cite_map(eid)), conflicts)
+        self.live(body)
+        note_draft(self.record, self.who(), DOCS["factsheet"], reply, FACT_SYSTEM, user, body, event=eid)
         v = self.save_version(eid, "factsheet", body, "model", model=reply["model"], note="written by a model")
         self.check(eid, "factsheet")        # the checks run at once, as they do when a person saves
-        return {"version": v["no"], "model": reply["model"]}
+        return {"version": v["no"], "model": reply["model"], "note": self._cut_off(reply)}
+
+    @staticmethod
+    def live_fact_sheet(written: str) -> str:
+        """The fact sheet as it is being written, in words instead of the form the model answers in. Nothing is checked
+        yet: the finished text is made by render_fact_sheet."""
+        data = partial_json(written)
+        if not isinstance(data, dict):
+            return ""
+
+        def line(item, key: str = "text") -> str:
+            if not isinstance(item, dict):
+                return ""
+            text = " ".join(str(item.get(key) or "").split())
+            marks = "".join(f"[{n}]" for n in item.get("sources") or [] if isinstance(n, int))
+            return f"{text} {marks}".strip()
+        rows = lambda key: [x for x in data.get(key) or [] if x] if isinstance(data.get(key), list) else []
+        out = [f"# {data['headline']}", ""] if data.get("headline") else []
+        if line(data.get("summary")):
+            out += [line(data["summary"]), ""]
+        for key, title in (("facts", "Key facts"), ("on_social_media", "On social media (not confirmed)")):
+            if key == "on_social_media" and rows("differences"):
+                out += ["## Where accounts differ"]
+                for d in rows("differences"):
+                    if isinstance(d, dict):
+                        said = "; ".join(line(a, "says") for a in d.get("accounts") or [] if isinstance(a, dict))
+                        out.append(f"- **{d.get('topic') or ''}**: {said}")
+                out.append("")
+            if rows(key):
+                out += [f"## {title}"] + [f"- {line(x)}" for x in rows(key)] + [""]
+        if rows("open_questions"):
+            out += ["## Open questions"] + [f"- {q}" for q in rows("open_questions")] + [""]
+        return "\n".join(out).strip()
 
     @staticmethod
     def render_fact_sheet(data: dict, valid: set[int], conflicts: list[dict] | None = None) -> str:
@@ -738,25 +787,45 @@ class Stage3:
             out += ["## Open questions"] + [f"- {q}" for q in qs[:10]] + [""]
         return "\n".join(out).strip() + "\n"
 
-    def draft_story(self, eid: int) -> dict:
-        p = self.can_draft_story(eid)
-        e = self.event(eid)
-        sheet = self.latest(eid, "factsheet")
-        self.progress(0, 1, "A model is drafting the story")
-        user = (f"Event: {e['title']}\n\nSources:\n{self._listing(eid)}\n\n"
+    def story_prompt(self, eid: int) -> str:
+        p, sheet = self.piece(eid) or {}, self.latest(eid, "factsheet")
+        return (f"Event: {self.event(eid)['title']}\n\nSources:\n{self._listing(eid)}\n\n"
                 + (f"Fact sheet (its numbers are the same sources):\n{sheet['body']}\n\n" if sheet else "")
                 + f"The writer's notes:\n{(p.get('notes') or '').strip() or '(none: write a neutral, factual story)'}\n\n"
                 "Write the draft now.")
+
+    def draft_story(self, eid: int) -> dict:
+        self.can_draft_story(eid)
+        self.progress(0, 1, "A model is drafting the story")
+        user = self.story_prompt(eid)
         reply = self.models.chat("story_draft", STORY_SYSTEM, user, json_mode=False, max_tokens=1800, temperature=0.3,
-                                 **self._pick_kw(eid, "story_draft"))
-        text = re.sub(r"<think>.*?</think>", "", reply["text"] or "", flags=re.S).strip()
-        text = re.sub(r"^```\w*\s*|\s*```$", "", text).strip()
-        text = re.sub(r"\n{3,}", "\n\n", "\n".join(line.rstrip() for line in text.splitlines()))
+                                 on_text=lambda t: self.live(tidy(t)), on_note=self._note, **self._pick_kw(eid, "story_draft"))
+        text = tidy(reply["text"])
         if not text:
-            raise ValueError("the model returned no text")
+            raise ValueError("The model answered with no text. Try again, or choose another model above.")
+        self.live(text)
+        note_draft(self.record, self.who(), DOCS["story"], reply, STORY_SYSTEM, user, text, event=eid)
         v = self.save_version(eid, "story", text + "\n", "model", model=reply["model"], note="drafted by a model")
         self.check(eid, "story")
-        return {"version": v["no"], "model": reply["model"]}
+        return {"version": v["no"], "model": reply["model"], "note": self._cut_off(reply)}
+
+    # -------------------------------------------------- “Draft with AI” for the boxes a person writes in
+
+    def field_notes(self, body: dict) -> dict:
+        eid = int(body.get("event_id") or 0)
+        e = self.event(eid)
+        seen = [f"- {o['text'][:300]}" for o in self.options(eid) if o["kind"] in ("agreed", "conflict", "only_one", "claim", "article")]
+        return {"box": "Your thoughts", "max_tokens": 400, "about": {"event": eid},
+                "ask": "First notes, in the first person, on how a journalist could approach this event: a possible angle, what the "
+                       "reports leave open, and two or three questions to answer. At most 120 words.",
+                "known": f"Event: {e['title']}\nWhat outlets reported:\n" + "\n".join(seen[:30])}
+
+    def field_story(self, body: dict) -> dict:
+        """The story, when the person writes it themselves: the draft goes into the box and is not saved."""
+        eid = int(body.get("event_id") or 0)
+        self._need_sources(eid)
+        return {"box": DOCS["story"], "task": "story_draft", "system": STORY_SYSTEM, "user": self.story_prompt(eid),
+                "max_tokens": 1800, "about": {"event": eid}, **self._pick_kw(eid, "story_draft")}
 
     # -------------------------------------------------- the workspace, the list and the export
 
@@ -853,10 +922,13 @@ class Stage3:
                 status.append(f"{DOCS[d]}: not yet checked by a person.")
             vs = self.versions(eid, d)
             models = sorted({v["model"] for v in vs if v["method"] == "model" and v["model"]})
+            begun = sorted({v["model"] for v in vs if v["method"] != "model" and v["model"]})
             accepted = sum(int((v["assisted"] or {}).get("model", 0)) for v in vs)
             if models:
                 edited = any(v["method"] != "model" for v in vs if v["no"] > min(x["no"] for x in vs if x["method"] == "model"))
                 helped.append(f"{DOCS[d]}: written by a model ({', '.join(models)})" + (", then edited by a person." if edited else "."))
+            if begun:
+                helped.append(f"{DOCS[d]}: begun from a model's draft ({', '.join(begun)}), which a person read and saved.")
             if accepted:
                 helped.append(f"{DOCS[d]}: {accepted} spelling, grammar or wording suggestion{'s' if accepted != 1 else ''} "
                               "from a model were accepted by a person.")

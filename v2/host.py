@@ -38,7 +38,7 @@ from v2.accounts import Accounts  # noqa: E402
 from v2.common import settings as stage_settings  # noqa: E402
 from v2.common.record import Record  # noqa: E402
 from v2.common.schemas import SCHEMAS  # noqa: E402
-from v2.common.server import ApiError, App  # noqa: E402
+from v2.common.server import ApiError, App, Stream  # noqa: E402
 from v2.own_models import OwnModels  # noqa: E402
 
 NO_CLAVIS = "Clavis Othello is not here, so links cannot be opened. The rest of Othello works as usual."
@@ -56,17 +56,20 @@ TASKS = {
     "extract": "Stage 1: read an article and list its claims",
     "compare": "Stage 1: compare what outlets say about one event",
     "queries": "Stage 1: choose searches for more sources",
+    "field_draft_1": "Stage 1: draft words in a box, when you press “Draft with AI”",
     "social_read": "Stage 2: read a saved post",
     "social_brief": "Stage 2: write the social listening brief",
+    "field_draft_2": "Stage 2: draft words in a box, when you press “Draft with AI”",
     "fact_sheet": "Stage 3: write the fact sheet from your sources",
     "story_draft": "Stage 3: draft the story from your sources (when you choose a model to write it)",
     "writing_check": "Stage 3: check spelling, grammar and clarity",
+    "field_draft_3": "Stage 3: draft words in a box, when you press “Draft with AI”",
 }
-TEXT_TASKS = ("extract", "compare", "queries", "fact_sheet", "story_draft", "writing_check")
+TEXT_TASKS = ("extract", "compare", "queries", "fact_sheet", "story_draft", "writing_check", "field_draft_1", "field_draft_2",
+              "field_draft_3")
 # tasks where whoever writes picks the model in Stage 3, from the models already set up (Settings gives the default)
 CHOOSABLE = ("fact_sheet", "story_draft")
-TASK_STAGE = {t: "stage1" if t in ("extract", "compare", "queries") else "stage2" if t.startswith("social") else "stage3"
-              for t in TASKS}
+TASK_STAGE = {t: "stage" + words[len("Stage ")] for t, words in TASKS.items()}
 KIND = {t: "text" if t in TEXT_TASKS else "picture" for t in TASKS}   # Stage 2's tasks can be given screenshots
 PROVIDERS = ("builtin", "ollama", "openai_compat", "anthropic", "none")
 PIPELINE_DEFAULT = {
@@ -141,6 +144,7 @@ class Gateway:
         self.factory = factory   # tests pass a stand-in: factory(provider, model) -> object with chat()/vision()/embed()
         self.own = own or OwnModels(folder)
         self._providers: dict = {}
+        self._uses: dict = {}                    # the address and key each connection was made with
         self._engine = None
         self.heavy = threading.RLock()           # one large model at a time: the writing model, or the headline translator
         self.close_other: Callable = lambda: None
@@ -253,10 +257,13 @@ class Gateway:
     def _provider(self, name: str):
         if self.factory:
             return self.factory(name)
-        if name in self._providers:
-            return self._providers[name]
         from othello.models.providers import AnthropicProvider, OllamaProvider, OpenAICompatProvider
         conn = self.profile()["connections"]
+        # a connection is kept only while its address and key are the ones in Settings: a key added after a failed try
+        # is used at the next try, not after a restart
+        uses = (conn.get(name), self.keys.get(name) if name in ("anthropic", "openai_compat") else None)
+        if name in self._providers and self._uses.get(name) == uses:
+            return self._providers[name]
         if name == "builtin":
             from othello.models.builtin import BuiltinProvider
             p = BuiltinProvider(self.engine(), offline=False, send_schema=True)
@@ -269,7 +276,7 @@ class Gateway:
             p = AnthropicProvider(api_key=self.keys.get("anthropic"), offline=False)
         else:
             raise ApiError(400, "No model is chosen for this task. Choose one in Settings, or do this step by hand.")
-        self._providers[name] = p
+        self._providers[name], self._uses[name] = p, uses
         return p
 
     def engine(self):
@@ -330,7 +337,19 @@ class Gateway:
                 add("builtin", m["id"], "your file on this computer")
         return out
 
-    def chat(self, body: dict) -> dict:
+    def version(self, spec: dict, reply) -> str:
+        """Which version answered, as exactly as it is known: a file's fingerprint for a model on this computer, otherwise
+        what the server says of itself."""
+        if spec["provider"] == "builtin" and self.factory is None:
+            from othello.engine import CATALOG
+            c, own = CATALOG.get(spec["model"]), next((m for m in self.own.list() if m["id"] == spec["model"]), None)
+            file, sha = (c.files[0].name, c.files[0].sha256) if c else (Path(own["path"]).name, own["sha256"]) if own else ("", "")
+            if sha:
+                return f"{file}, SHA-256 {sha[:16]}"
+        return str(getattr(reply, "model_version", None) or getattr(reply, "model", None) or "the server gave no version")
+
+    def chat(self, body: dict, on_text=None, on_note=None) -> dict:
+        """on_text(everything written so far): called while the model writes. on_note(words): why nothing is written yet."""
         task = body.get("task")
         if task not in TASKS:
             raise ApiError(400, f"unknown task {task}")
@@ -363,22 +382,41 @@ class Gateway:
                 schema = SCHEMAS.get(task) if body.get("json") and spec["provider"] in ("builtin", "ollama", "openai_compat") else None
                 kw = dict(model=spec["model"], system=system, user=user, temperature=body.get("temperature"),
                           max_tokens=int(body.get("max_tokens") or 1500))
+                if spec["provider"] == "anthropic":      # its thinking counts towards the limit, so a low one can leave no text
+                    kw["max_tokens"] = max(kw["max_tokens"], 16000)
+                if on_text is not None:
+                    kw["on_text"] = on_text
+                note = on_note or (lambda words: None)
+
                 def ask():
                     try:
                         return p.chat(json_schema=schema, **kw)
-                    except Exception:
-                        if schema is None:
+                    except Exception as e:
+                        # a missing key, a rate limit or a server that is away would only fail again
+                        if schema is None or getattr(e, "kind", None):
                             raise
                         return p.chat(json_schema=None, **kw)   # a server that does not take schemas: ask without one
                 if spec["provider"] == "builtin":
-                    with self.heavy:
+                    if not self.heavy.acquire(blocking=False):
+                        note("Another model is working on this computer. This one waits for it to finish")
+                        self.heavy.acquire()
+                    try:
                         self.close_other()               # the headline translator closes first
+                        note("Starting the model on this computer. The first time can take a minute")
                         r = ask()
+                    finally:
+                        self.heavy.release()
                 else:
                     r = ask()
+        except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
+            raise                # the stage that asked has gone
         except Exception as e:  # the stage hears why in plain words
             raise ApiError(502, f"The model ({spec['provider']}/{spec['model']}) could not answer: {e}")
         return {"text": r.text, "model": f"{spec['provider']}/{spec['model']}", "served": getattr(r, "model", None),
+                "version": self.version(spec, r), "system": system,      # as it was sent, for the record
+                "cut_off": (getattr(r, "meta", None) or {}).get("finish_reason") == "length"
+                or (getattr(r, "meta", None) or {}).get("done_reason") == "length"
+                or (getattr(r, "meta", None) or {}).get("stop_reason") == "max_tokens",
                 "seconds": round(time.time() - started, 2), "input_tokens": getattr(r, "input_tokens", None),
                 "output_tokens": getattr(r, "output_tokens", None)}
 
@@ -815,10 +853,24 @@ class Host:
         @g.route("POST", "/api/models/chat", open_route=True)
         def chat(body, q, headers):
             sid = stage_of(headers)
-            out = self.gateway.chat(body)
-            self.record.add("model_call", sid, task=body.get("task"), model=out["model"], seconds=out["seconds"],
-                            **({"picked_by_person": True} if body.get("model") else {}))
-            return out
+
+            def ask(on_text=None, on_note=None) -> dict:
+                out = self.gateway.chat(body, on_text, on_note)
+                self.record.add("model_call", sid, task=body.get("task"), model=out["model"], version=out["version"],
+                                seconds=out["seconds"], **({"picked_by_person": True} if body.get("model") else {}))
+                return out
+            if not body.get("stream"):
+                return ask()
+
+            def live(emit) -> dict:
+                sent = [0.0]
+
+                def on_text(text: str) -> None:      # at most ten times a second, so a fast model is not slowed down
+                    if time.time() - sent[0] >= 0.1:
+                        sent[0] = time.time()
+                        emit({"text": text})
+                return ask(on_text, lambda words: emit({"note": words}))
+            return Stream(live)
 
         @g.route("POST", "/api/headlines", open_route=True)
         def translate(body, q, headers):

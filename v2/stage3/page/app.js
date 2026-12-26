@@ -20,6 +20,10 @@ const planDraft = {};       // event id -> "both", until you say who writes the 
 const previews = {};        // "event:doc" -> the preview, while it is open
 const ignored = new Set();  // suggestions put aside
 let lastExport = null, notesOnly = false;
+const docNote = {};         // "event:doc" -> {text, bad, back}: what happened to the last writing, said beside its button
+let asking = null;          // "event:doc" of a text whose "write it again" waits for a yes
+let following = null;       // the id of the work this page started or saw running, until its end has been shown
+let liveTimer = null, liveSince = 0;
 
 const mine = () => W ? W.sources.filter(s => !s.removed) : [];
 const jobRunning = () => !!(S && S.jobs.current);
@@ -50,25 +54,80 @@ async function act(path, body, okText) {
 }
 
 async function run(path, body) {
-  try { await api(path, body); } catch (e) { return say(jobEl, e.message, true); }
+  try { following = (await api(path, body)).id; } catch (e) { return say(jobEl, e.message, true); }
   poll();
+}
+
+// A model writes the fact sheet or the story. Whatever happens is said beside the button, where the person is looking.
+// (A browser's own "are you sure" box does not open inside a stage, so the question is asked on the page.)
+async function writeDoc(doc, sure) {
+  const eid = W.event.id, key = eid + ":" + doc, v = W.docs[doc].versions[0];
+  if (tab !== "events") T.pick("events");
+  docNote[key] = null; asking = null;
+  if (editState(doc).dirty) docNote[key] = { text: "Save your changes first, so they are kept as a version.", bad: true };
+  else if (v && !sure) asking = key;
+  else {
+    docNote[key] = { text: "Asking the model…" };
+    workspace(); go("doc-" + doc);
+    try { following = (await api(doc === "factsheet" ? "/api/factsheet" : "/api/draft", { event_id: eid })).id; docNote[key] = null; }
+    catch (e) { docNote[key] = { text: e.message, bad: true }; return workspace(); }
+    return poll();
+  }
+  workspace(); go("doc-" + doc);
+}
+
+const writingNow = (eid, doc) => { const j = S && S.jobs.current; return j && j.step === 3 && j.event_id === eid && j.doc === doc ? j : null; };
+
+// while a model writes: its words as they arrive, five times a second, in the text's own box
+async function followWriting() {
+  clearTimeout(liveTimer);
+  const j = S && S.jobs.current;
+  if (!j || j.step !== 3 || !j.doc) return;
+  let r = null;
+  try { r = await api("/api/live"); } catch (e) { /* the next look, or poll, says what is wrong */ }
+  if (r && (!r.current || r.current.id !== j.id)) return poll();        // it has ended
+  if (r) { j.text = r.current.text || ""; j.message = r.current.message; showWriting(j); }
+  liveTimer = setTimeout(followWriting, 200);
+}
+
+function showWriting(j) {
+  const key = j.event_id + ":" + j.doc, box = document.getElementById("ed-" + key), line = document.getElementById("say-" + key);
+  if (!box || !line) return;
+  if (box.value !== (j.text || "")) { box.value = j.text || ""; box.scrollTop = box.scrollHeight; }
+  const n = (j.text || "").split(/\s+/).filter(Boolean).length;
+  line.textContent = (n ? `The model is writing: ${plural(n, "word")} so far` : j.message) + `, ${Math.round((Date.now() - liveSince) / 1000)} seconds.`;
+}
+
+// the end of a writing: said beside the button. What a model wrote before it failed stays in the box, not saved.
+function wrote(r) {
+  if (r.step !== 3 || !r.doc) return;
+  const key = r.event_id + ":" + r.doc;
+  if (r.status === "done") { docNote[key] = { text: `Written by ${r.result.model}, and saved as version ${r.result.version}. Read it, and change what you need to.${r.result.note || ""}` }; return; }
+  docNote[key] = { text: r.error + (r.text ? " What the model had written is in the box, and is not saved." : ""), bad: true, back: !!r.text };
+  if (r.text && W && W.event.id === r.event_id) Object.assign(editState(r.doc), { body: r.text, dirty: true });
 }
 
 // checks every second while work runs, and every 5 seconds otherwise; the view is redrawn when work starts or ends
 async function poll() {
   clearTimeout(timer);
   try { S = await api("/api/state"); } catch (e) { say(jobEl, e.message, true); timer = setTimeout(poll, 5000); return; }
-  const j = S.jobs.current, key = j ? j.name + j.started : null;
+  const j = S.jobs.current, key = j ? j.id : null;
+  let ended = false;
   if (j) {
+    if (following !== j.id || key !== seenJob) liveSince = Date.now();
+    following = j.id;
     const bar = h("div", { class: "bar" }, h("div"));
     fill(jobEl, h("div", {}, `${j.name}: ${j.message}`), bar);
     bar.firstChild.style.width = (j.total ? Math.round(100 * j.done / j.total) : 0) + "%";
     jobEl.className = "status";
-  } else if (seenJob && S.jobs.last) {
+  } else if (following && S.jobs.last && S.jobs.last.id === following) {   // even if it ended before this first look
     const r = S.jobs.last;
+    following = null;
+    ended = true;
+    wrote(r);
     say(jobEl, r.status === "done" ? `${r.name}: finished.` : `${r.name} failed: ${r.error}`, r.status !== "done");
   }
-  const changed = seenJob !== undefined && key !== seenJob;
+  const changed = ended || (seenJob !== undefined && key !== seenJob);
   seenJob = key;
   // events newly sent to this stage appear by themselves in the list; an open event waits, so nothing being written is disturbed
   const sent = [S.inbox.stage1.made_at, S.inbox.stage2.made_at].join(), arrived = sentAt !== undefined && sent !== sentAt && !chosen;
@@ -76,6 +135,7 @@ async function poll() {
   if ((changed || arrived) && tab) draw(); else drawSteps();
   clearTimeout(timer);
   timer = setTimeout(poll, j ? 1000 : 5000);
+  if (j) followWriting();
 }
 
 function go(id) { const el = document.getElementById(id); if (el) el.scrollIntoView({ behavior: "smooth", block: "start" }); }
@@ -100,8 +160,8 @@ function drawSteps() {
   const docLine = d => `${DOCS[d]}: ${docs[d].versions ? "version " + docs[d].versions : "not written yet"}`;
   const checkLine = d => `${DOCS[d]}: ${docs[d].checked ? "checked" : docs[d].changed_since_check ? "changed since it was checked" : docs[d].versions ? "not checked yet" : "not written yet"}`;
   const writeButtons = [];
-  if (ev && (make === "factsheet" || make === "both")) writeButtons.push([docs.factsheet.versions ? "Write the fact sheet again" : "Write the fact sheet", () => run("/api/factsheet", { event_id: ev.id }), false, !P.sources]);
-  if (ev && make === "both" && P.story_writer === "model") writeButtons.push([docs.story.versions ? "Draft the story again" : "Draft the story", () => run("/api/draft", { event_id: ev.id }), false, !P.sources]);
+  if (ev && (make === "factsheet" || make === "both")) writeButtons.push([docs.factsheet.versions ? "Write the fact sheet again" : "Write the fact sheet", () => writeDoc("factsheet"), false, !P.sources]);
+  if (ev && make === "both" && P.story_writer === "model") writeButtons.push([docs.story.versions ? "Draft the story again" : "Draft the story", () => writeDoc("story"), false, !P.sources]);
   if (ev) writeButtons.push(["Go to writing", () => go("sec-write"), true]);
   const steps = [
     { n: 1, title: "Choose an event and note your thoughts", done: !!(ev && P.notes),
@@ -228,9 +288,11 @@ function notesSection() {
   requestAnimationFrame(() => fit(box));
   return section("sec-notes", 1, "Your thoughts",
     h("p", { class: "small soft" }, "Write freely how you want to approach this event: the angle, what matters, what you want to find out. Nothing here is published. It guides your choice of sources, and a model that writes for you follows it."),
-    box,
+    box, aiDraft(box, "notes", eid, () => ({ event_id: eid })),
     h("div", { class: "row" }, radios("notes-input-" + eid, INPUTS, d.input, v => { d.input = v; }), h("span", { class: "grow" }), msg,
-      h("button", { class: "primary", onclick: () => act("/api/notes", { event_id: eid, notes: d.text, input: d.input }, "Your thoughts are saved.") }, "Save your thoughts")),
+      h("button", { class: "primary", onclick: async () => {
+        try { await api("/api/notes", { event_id: eid, notes: d.text, input: d.input, drafted_by: aiModel("notes", eid) }); aiSaved("notes", eid); say(jobEl, "Your thoughts are saved."); await draw(); }
+        catch (e) { say(jobEl, e.message, true); } } }, "Save your thoughts")),
     handyHint());
 }
 
@@ -422,8 +484,10 @@ function editState(doc) {
   return E;
 }
 
+const howMade = v => (METHOD[v.method] || v.method) + (!v.model ? "" : v.method === "model" ? ": " + v.model : ", begun from a draft by " + v.model);
+
 function savedLine(v, E) {
-  const base = v ? `Version ${v.no}, saved ${short(v.at)} by ${v.by} (${METHOD[v.method] || v.method}${v.model ? ": " + v.model : ""})` : "Not written yet";
+  const base = v ? `Version ${v.no}, saved ${short(v.at)} by ${v.by} (${howMade(v)})` : "Not written yet";
   return base + (E.dirty ? ". Changes not saved yet." : ".");
 }
 
@@ -435,13 +499,17 @@ function editorBlock(doc) {
   const state = h("span", { class: "small soft" }, savedLine(v, E));
   box.addEventListener("input", () => { E.body = box.value; E.dirty = E.body !== (v ? v.body : ""); state.textContent = savedLine(v, E); });
   box.addEventListener("paste", () => { if (E.input === "typed") say(jobEl, "Text was pasted. If it came from Handy, choose “Spoken with Handy” below the box."); });
+  const running = writingNow(eid, doc), note = docNote[key];
   const modelButton = byModel ? h("button", { class: v ? null : "primary", disabled: jobRunning() || !mine().length || null,
-    title: !mine().length ? "Choose at least one source first" : null,
-    onclick: () => {
-      if (E.dirty) return say(jobEl, "Save your changes first, so they are kept as a version.", true);
-      if (v && !confirm("This adds a new version written by the model. Earlier versions stay in the list below. Go ahead?")) return;
-      run(doc === "factsheet" ? "/api/factsheet" : "/api/draft", { event_id: eid });
-    } }, doc === "factsheet" ? (v ? "Write it again" : "Write the fact sheet") : (v ? "Draft it again" : "Draft the story with a model")) : null;
+    title: !mine().length ? "Choose at least one source first" : jobRunning() ? `Wait for “${S.jobs.current.name}” to finish` : null,
+    onclick: () => writeDoc(doc) }, doc === "factsheet" ? (v ? "Write it again" : "Write the fact sheet") : (v ? "Draft it again" : "Draft the story with a model")) : null;
+  if (running) { box.value = running.text || ""; box.readOnly = true; box.classList.add("writing"); }
+  // what is happening, beside the button that was pressed
+  const said = running ? h("div", { class: "status", id: "say-" + key, role: "status" }, running.message + "…")
+    : asking === key ? h("div", { class: "status row", role: "alert" }, h("span", { class: "grow" }, "This adds a new version written by the model. Earlier versions stay in the list below."),
+      h("button", { class: "primary", onclick: () => writeDoc(doc, true) }, "Go ahead"), h("button", { onclick: () => { asking = null; workspace(); } }, "Cancel"))
+    : note ? h("div", { class: "status" + (note.bad ? " bad" : ""), role: note.bad ? "alert" : "status" }, note.text,
+      note.back ? h("div", {}, h("button", { class: "small", onclick: () => { delete edits[key]; docNote[key] = null; workspace(); } }, v ? "Put back the saved text" : "Clear the box")) : null) : null;
   const cites = h("div", { class: "panel" }, h("h3", {}, "Cite a source"),
     h("div", { class: "small soft" }, "Puts the source's number where your cursor is."),
     mine().length ? h("div", { class: "cite-list" }, mine().map(s => h("div", { class: "cite-row" }, h("span", { class: "n" }, `[${s.n}]`),
@@ -450,8 +518,8 @@ function editorBlock(doc) {
       : h("p", { class: "small soft" }, "Choose sources first (step 2)."));
   const p = previews[key];
   return h("div", { class: "doc panel", id: "doc-" + doc }, h("div", { class: "row" }, h("h3", {}, DOCS[doc]), h("span", { class: "grow" }), modelButton),
-    state,
-    h("div", { class: "cols editor-cols" }, h("div", {}, box,
+    said, state,
+    h("div", { class: "cols editor-cols" }, h("div", {}, box, byModel ? null : aiDraft(box, "story", eid, () => ({ event_id: eid })),
       h("div", { class: "row" }, radios("in-" + key, INPUTS, E.input, x => { E.input = x; }), h("span", { class: "grow" }),
         h("button", { onclick: () => togglePreview(doc) }, p ? "Hide the preview" : "Preview with citations"),
         h("button", { class: "primary", onclick: () => saveDoc(doc) }, "Save"))), cites),
@@ -472,7 +540,8 @@ function insertCite(box, n) {
 async function saveDoc(doc) {
   const eid = W.event.id, key = eid + ":" + doc, E = editState(doc);
   try {
-    const r = await api("/api/save", { event_id: eid, doc, body: E.body, input: E.input, assisted: E.accepted });
+    const r = await api("/api/save", { event_id: eid, doc, body: E.body, input: E.input, assisted: E.accepted, drafted_by: doc === "story" ? aiModel("story", eid) : null });
+    aiSaved("story", eid); docNote[key] = null;
     E.dirty = false; E.accepted = { rules: 0, model: 0 }; E.base = r.version.id; E.body = r.version.body;
     if (previews[key]) previews[key] = await api("/api/preview", { event_id: eid, doc });
     say(jobEl, r.version.unchanged ? "Nothing has changed since the last version." : `Saved as version ${r.version.no}. The checks ran again: see step 4.`);
@@ -500,7 +569,7 @@ function versionsBlock(doc) {
   return h("details", { class: "small" }, h("summary", {}, `Every version (${vs.length})`),
     vs.map((v, i) => h("div", { class: "version" },
       h("div", { class: "row" }, h("strong", {}, `Version ${v.no}`),
-        `${short(v.at)} · ${v.by} · ${METHOD[v.method] || v.method}${v.model ? " (" + v.model + ")" : ""}${v.note ? " · " + v.note : ""}`,
+        `${short(v.at)} · ${v.by} · ${howMade(v)}${v.note ? " · " + v.note : ""}`,
         h("span", { class: "grow" }),
         h("button", { class: "small", onclick: ev => ev.target.closest(".version").querySelector("pre").classList.toggle("hidden") }, "Show"),
         i === 0 ? h("span", { class: "chip" }, "current") : h("button", { class: "small", onclick: () => act("/api/restore", { event_id: W.event.id, doc, version_id: v.id }, `Version ${v.no} is the current text again.`) }, "Restore")),
@@ -625,7 +694,7 @@ async function openFolder() {
 async function record() {
   const r = await api("/api/record");
   fill(view, h("p", { class: "soft" }, r.check.ok ? `Stage 3's record is unbroken (${r.check.entries} entries).` : `The record was changed at line ${r.check.first_bad_line}.`),
-    h("table", {}, r.entries.map(e => h("tr", {}, h("td", { class: "small" }, when(e.at)), h("td", {}, e.who), h("td", {}, e.action), h("td", { class: "small soft" }, JSON.stringify(e.details))))));
+    h("table", {}, r.entries.map(e => h("tr", {}, h("td", { class: "small" }, when(e.at)), h("td", {}, e.who), h("td", {}, e.action), h("td", { class: "small soft" }, recordDetails(e))))));
 }
 
 poll().finally(() => T.pick(T.start));   // the state first, so the first view knows what is running

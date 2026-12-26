@@ -12,12 +12,15 @@ Request and response shapes follow each provider's current documentation:
 from __future__ import annotations
 
 import base64
+import json
+from contextlib import contextmanager
+from typing import Callable, Iterator
 from urllib.parse import urlsplit
 
 import httpx
 
 from ..netguard import OfflineModeError, is_local_url, make_client
-from . import ChatResult, EmbedResult, ModelBlocked, ModelError, ModelRefusal, strip_thinking
+from . import ChatResult, EmbedResult, ModelBlocked, ModelError, ModelRefusal, strip_thinking, visible_so_far
 
 LOCAL_TIMEOUT = 900.0  # local models on a CPU can be slow
 API_TIMEOUT = 600.0
@@ -59,7 +62,8 @@ class Provider:
 
     def chat(self, *, model: str, system: str, user: str, json_schema: dict | None = None,
              temperature: float | None = None, max_tokens: int | None = None,
-             effort: str | None = None) -> ChatResult:
+             effort: str | None = None, on_text: Callable[[str], None] | None = None) -> ChatResult:
+        """on_text, when given, is called with everything written so far each time more of the reply arrives."""
         raise NotImplementedError
 
     def embed(self, *, model: str, texts: list[str]) -> EmbedResult:
@@ -84,27 +88,65 @@ class HttpProvider(Provider):
     def close(self) -> None:
         self._client.close()
 
-    def _request(self, method: str, url: str, *, json_body: dict | None = None,
-                 headers: dict | None = None) -> dict:
-        host = urlsplit(url).hostname
+    @contextmanager
+    def _plain_problems(self, host: str | None):
+        """Every way a call can fail on the way, in words for a person."""
         try:
-            response = self._client.request(method, url, json=json_body, headers=headers)
+            yield
         except OfflineModeError as exc:
             raise ModelBlocked(str(exc)) from exc
         except httpx.ConnectError as exc:
-            raise ModelError(f"Could not reach {self.label} at {host}. Is it running?") from exc
+            raise ModelError(f"Could not reach {self.label} at {host}. "
+                             + ("Is it running?" if self.is_local else "Check the internet connection."), "network") from exc
         except httpx.TimeoutException as exc:
-            raise ModelError(f"{self.label} took too long to answer.") from exc
+            raise ModelError(f"{self.label} took too long to answer.", "timeout") from exc
         except httpx.HTTPError as exc:
-            raise ModelError(f"Network error while talking to {self.label}: {exc}") from exc
+            raise ModelError(f"Network error while talking to {self.label}: {exc}", "network") from exc
+
+    def _refused(self, response: httpx.Response) -> ModelError:
+        code, said = response.status_code, _error_text(response)
+        detail = f"{self.label} answered with HTTP {code}: {said}"
+        if code == 429:
+            return ModelError(f"The rate limit was reached: too many requests, or no credit left. Wait a minute and try again. ({detail})", "rate")
+        if code in (401, 403):
+            return ModelError(f"The API key was refused. An admin can check it in Settings, under API keys. ({detail})", "key")
+        if code == 404:
+            return ModelError(f"The model or the address was not found. Check both in Settings. ({detail})", "missing")
+        return ModelError(detail)
+
+    def _request(self, method: str, url: str, *, json_body: dict | None = None,
+                 headers: dict | None = None) -> dict:
+        with self._plain_problems(urlsplit(url).hostname):
+            response = self._client.request(method, url, json=json_body, headers=headers)
         if response.status_code >= 400:
-            raise ModelError(f"{self.label} answered with HTTP {response.status_code}: {_error_text(response)}")
+            raise self._refused(response)
         try:
             data = response.json()
         except ValueError as exc:
             raise ModelError(f"{self.label} sent a reply that is not JSON.") from exc
         if not isinstance(data, dict):
             raise ModelError(f"{self.label} sent an unexpected reply.")
+        return data
+
+    def _lines(self, url: str, *, json_body: dict, headers: dict | None = None) -> Iterator[str]:
+        """The reply line by line, as the server writes it."""
+        with self._plain_problems(urlsplit(url).hostname):
+            with self._client.stream("POST", url, json=json_body, headers=headers) as response:
+                if response.status_code >= 400:
+                    response.read()
+                    raise self._refused(response)
+                yield from response.iter_lines()
+
+    def _piece(self, line: str) -> dict:
+        try:
+            data = json.loads(line)
+        except ValueError as exc:
+            raise ModelError(f"{self.label} sent a reply that is not JSON.") from exc
+        if not isinstance(data, dict):
+            raise ModelError(f"{self.label} sent an unexpected reply.")
+        if data.get("error"):   # a server that fails part way says so inside the reply
+            err = data["error"]
+            raise ModelError(f"{self.label} stopped part way: {str(err.get('message') if isinstance(err, dict) else err)[:300]}")
         return data
 
 
@@ -130,7 +172,7 @@ class OllamaProvider(HttpProvider):
         digest = self._digests.get(model) or self._digests.get(f"{model}:latest")
         return f"digest {digest[:12]}" if digest else None
 
-    def chat(self, *, model, system, user, json_schema=None, temperature=None, max_tokens=None, effort=None):
+    def chat(self, *, model, system, user, json_schema=None, temperature=None, max_tokens=None, effort=None, on_text=None):
         options: dict = {"num_ctx": self.num_ctx}
         if temperature is not None:
             options["temperature"] = temperature
@@ -139,22 +181,38 @@ class OllamaProvider(HttpProvider):
         body: dict = {
             "model": model,
             "messages": [{"role": "system", "content": system}, {"role": "user", "content": user}],
-            "stream": False,
+            "stream": on_text is not None,
             "think": False,
             "options": options,
         }
         if json_schema:
             body["format"] = json_schema
-        return self._chat(body, model)
+        return self._chat(body, model, on_text)
 
-    def _chat(self, body: dict, model: str) -> ChatResult:
+    def _ask(self, body: dict, on_text) -> dict:
+        if on_text is None:
+            return self._request("POST", f"{self.base_url}/api/chat", json_body=body)
+        text, last = "", {}
+        for line in self._lines(f"{self.base_url}/api/chat", json_body=body):
+            if not line.strip():
+                continue
+            last = self._piece(line)
+            more = (last.get("message") or {}).get("content") or ""
+            if more:
+                text += more
+                on_text(visible_so_far(text))
+        if not last.get("done"):
+            raise ModelError("Ollama stopped before the answer was finished.", "network")
+        return {**last, "message": {"content": text}}
+
+    def _chat(self, body: dict, model: str, on_text=None) -> ChatResult:
         try:
-            data = self._request("POST", f"{self.base_url}/api/chat", json_body=body)
+            data = self._ask(body, on_text)
         except ModelError as exc:
-            if "think" not in str(exc).lower():
+            if "think" not in str(exc).lower() or "think" not in body:
                 raise
             body.pop("think")  # older servers or models that do not accept the setting
-            data = self._request("POST", f"{self.base_url}/api/chat", json_body=body)
+            data = self._ask(body, on_text)
         message = data.get("message") or {}
         return ChatResult(
             text=strip_thinking(message.get("content") or ""),
@@ -200,12 +258,12 @@ class OpenAICompatProvider(HttpProvider):
         self.name = name
         self.label = "OpenAI" if self.official else "the OpenAI-compatible server"
         if self.official and not api_key:
-            raise ModelBlocked("No OpenAI API key is set. An admin can add one in Settings, under API keys.")
+            raise ModelBlocked("No OpenAI API key is set. An admin can add one in Settings, under API keys.", "key")
 
     def _headers(self) -> dict:
         return {"Authorization": f"Bearer {self.api_key}"} if self.api_key else {}
 
-    def chat(self, *, model, system, user, json_schema=None, temperature=None, max_tokens=None, effort=None):
+    def chat(self, *, model, system, user, json_schema=None, temperature=None, max_tokens=None, effort=None, on_text=None):
         body: dict = {
             "model": model,
             "messages": [{"role": "system", "content": system}, {"role": "user", "content": user}],
@@ -225,6 +283,8 @@ class OpenAICompatProvider(HttpProvider):
             if json_schema and self.send_schema_to_local:   # opt-in (v2): llama.cpp keeps the answer to the shape
                 body["response_format"] = {"type": "json_schema",
                                            "json_schema": {"name": "othello_result", "schema": json_schema}}
+        if on_text is not None:
+            return self._stream(body, model, on_text)
         data = self._request("POST", f"{self.base_url}/chat/completions", json_body=body, headers=self._headers())
         choice = (data.get("choices") or [{}])[0]
         message = choice.get("message") or {}
@@ -239,6 +299,46 @@ class OpenAICompatProvider(HttpProvider):
             output_tokens=usage.get("completion_tokens"),
             meta={"finish_reason": choice.get("finish_reason")},
         )
+
+    def _stream(self, body: dict, model: str, on_text) -> ChatResult:
+        """The same request with "stream": the server sends "data: {...}" lines, and "data: [DONE]" at the end."""
+        body["stream"] = True
+        if self.official:
+            body["stream_options"] = {"include_usage": True}   # older local servers may not know this one
+        text, refusal, finish, first, usage = "", "", None, {}, {}
+        for line in self._lines(f"{self.base_url}/chat/completions", json_body=body, headers=self._headers()):
+            line = line.strip()
+            if line.startswith("{"):          # a server that ignored "stream", or an error sent as plain JSON
+                whole = self._piece(line)
+                message = ((whole.get("choices") or [{}])[0].get("message")) or {}
+                text, finish, first, usage = message.get("content") or "", "stop", whole, whole.get("usage") or {}
+                refusal = message.get("refusal") or ""
+                on_text(visible_so_far(text))
+                break
+            if not line.startswith("data:"):
+                continue
+            line = line[5:].strip()
+            if line == "[DONE]":
+                finish = finish or "stop"
+                break
+            data = self._piece(line)
+            first = first or data
+            usage = data.get("usage") or usage
+            choice = (data.get("choices") or [{}])[0]
+            finish = choice.get("finish_reason") or finish
+            delta = choice.get("delta") or {}
+            refusal += delta.get("refusal") or ""
+            if delta.get("content"):
+                text += delta["content"]
+                on_text(visible_so_far(text))
+        if refusal:
+            raise ModelRefusal(f"The model declined: {refusal}")
+        if finish is None:
+            raise ModelError(f"{self.label} stopped before the answer was finished.", "network")
+        return ChatResult(text=strip_thinking(text), model=first.get("model") or model,
+                          model_version=first.get("system_fingerprint") or first.get("model"),
+                          input_tokens=usage.get("prompt_tokens"), output_tokens=usage.get("completion_tokens"),
+                          meta={"finish_reason": finish})
 
     def vision(self, *, model, prompt, images, max_tokens=None):
         content = [{"type": "text", "text": prompt}] + [
@@ -287,7 +387,7 @@ class AnthropicProvider(Provider):
     def _sdk(self):
         if self._client is None:
             if not self.api_key:
-                raise ModelBlocked("No Anthropic API key is set. An admin can add one in Settings, under API keys.")
+                raise ModelBlocked("No Anthropic API key is set. An admin can add one in Settings, under API keys.", "key")
             try:
                 import anthropic
             except ImportError as exc:
@@ -295,13 +395,14 @@ class AnthropicProvider(Provider):
             self._client = anthropic.Anthropic(api_key=self.api_key, timeout=API_TIMEOUT, max_retries=2)
         return self._client
 
-    def chat(self, *, model, system, user, json_schema=None, temperature=None, max_tokens=None, effort=None):
+    def chat(self, *, model, system, user, json_schema=None, temperature=None, max_tokens=None, effort=None, on_text=None):
         if self.offline:
             raise ModelBlocked("Offline mode is on, so the Claude API was not called.")
         output_config: dict = {"effort": effort or "medium"}
         if json_schema:
             output_config["format"] = {"type": "json_schema", "schema": json_schema}
-        return self._call(model=model, system=system, content=user, output_config=output_config, max_tokens=max_tokens)
+        return self._call(model=model, system=system, content=user, output_config=output_config, max_tokens=max_tokens,
+                          on_text=on_text)
 
     def vision(self, *, model, prompt, images, max_tokens=None):
         if self.offline:
@@ -312,7 +413,7 @@ class AnthropicProvider(Provider):
         return self._call(model=model, system=None, content=content, output_config={"effort": "medium"},
                           max_tokens=max_tokens)
 
-    def _call(self, *, model, system, content, output_config, max_tokens):
+    def _call(self, *, model, system, content, output_config, max_tokens, on_text=None):
         import anthropic
 
         client = self._sdk()
@@ -320,29 +421,33 @@ class AnthropicProvider(Provider):
         try:
             # Server-side fallback: if the model declines for policy reasons, the API retries on
             # the model's default fallback. Models without fallback support simply run alone.
-            response = client.beta.messages.create(
-                model=model,
-                max_tokens=max_tokens or 16000,
-                messages=[{"role": "user", "content": content}],
-                **extra,
-                output_config=output_config,
-                betas=[self.FALLBACK_BETA],
-                fallbacks="default",
-            )
+            request = dict(model=model, max_tokens=max_tokens or 16000, messages=[{"role": "user", "content": content}],
+                           **extra, output_config=output_config, betas=[self.FALLBACK_BETA], fallbacks="default")
+            if on_text is None:
+                response = client.beta.messages.create(**request)
+            else:
+                text = ""
+                with client.beta.messages.stream(**request) as stream:
+                    for more in stream.text_stream:
+                        text += more
+                        on_text(text)
+                    response = stream.get_final_message()
         except anthropic.AuthenticationError as exc:
-            raise ModelBlocked("The Anthropic API key was rejected. Check the key in Settings, under API keys.") from exc
+            raise ModelBlocked("The Anthropic API key was rejected. Check the key in Settings, under API keys.", "key") from exc
         except anthropic.PermissionDeniedError as exc:
-            raise ModelError(f"The Anthropic API key is not allowed to do this: {exc.message}") from exc
+            raise ModelError(f"The Anthropic API key is not allowed to do this: {exc.message}", "key") from exc
         except anthropic.NotFoundError as exc:
-            raise ModelError(f"Claude model '{model}' was not found. Check the model name in your profile.") from exc
+            raise ModelError(f"Claude model '{model}' was not found. Check the model name in your profile.", "missing") from exc
         except anthropic.RateLimitError as exc:
-            raise ModelError("The Claude API rate limit was reached. Try again in a minute.") from exc
+            raise ModelError("The Claude API rate limit was reached. Try again in a minute.", "rate") from exc
         except anthropic.BadRequestError as exc:
             raise ModelError(f"The Claude API rejected the request: {exc.message}") from exc
         except anthropic.APIStatusError as exc:
             raise ModelError(f"The Claude API answered with error {exc.status_code}: {exc.message}") from exc
+        except anthropic.APITimeoutError as exc:
+            raise ModelError("The Claude API took too long to answer.", "timeout") from exc
         except anthropic.APIConnectionError as exc:
-            raise ModelError("Could not reach the Claude API. Check the internet connection.") from exc
+            raise ModelError("Could not reach the Claude API. Check the internet connection.", "network") from exc
         if response.stop_reason == "refusal":
             details = getattr(response, "stop_details", None)
             category = getattr(details, "category", None) if details else None
@@ -374,7 +479,7 @@ class GeminiProvider(HttpProvider):
             raise ModelBlocked("No Gemini API key is set. An admin can add one in Settings, under API keys.")
         return {"x-goog-api-key": self.api_key}
 
-    def chat(self, *, model, system, user, json_schema=None, temperature=None, max_tokens=None, effort=None):
+    def chat(self, *, model, system, user, json_schema=None, temperature=None, max_tokens=None, effort=None, on_text=None):
         config: dict = {}
         if max_tokens:
             config["maxOutputTokens"] = max_tokens

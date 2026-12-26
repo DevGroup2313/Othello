@@ -9,6 +9,7 @@ import subprocess
 import sys
 from pathlib import Path
 
+from ..common.drafting import Drafts
 from ..common.helper import Jobs, serve_forever, setup
 from .core import DOCS, Stage3
 
@@ -18,7 +19,8 @@ PAGE = Path(__file__).parent / "page"
 def build(argv=None):
     args, sb, record, app, clavis, models = setup("stage3", PAGE, argv)
     jobs = Jobs(record)
-    s3 = Stage3(sb, record, models, progress=jobs.progress, who=app.session.name)
+    s3 = Stage3(sb, record, models, progress=jobs.progress, who=app.session.name, live=jobs.text)
+    Drafts(app, record, models, "field_draft_3", {"notes": s3.field_notes, "story": s3.field_story})
 
     def eid_of(body, q=None) -> int:
         try:
@@ -51,6 +53,11 @@ def build(argv=None):
                 "model_choices": info.get("choices") or [],
                 "exports_folder": str(sb.path("outbox", "exports"))}
 
+    @app.route("GET", "/api/live")
+    def live(body, q):
+        """What the model has written so far. The page asks several times a second, only while a model writes."""
+        return jobs.live()
+
     @app.route("GET", "/api/events")
     def events(body, q):
         return {"events": s3.events(), "order": "newest first, by each story's latest report"}
@@ -61,7 +68,7 @@ def build(argv=None):
 
     @app.route("POST", "/api/notes")
     def notes(body, q):
-        return s3.save_notes(eid_of(body), body.get("notes"), body.get("input") or "typed")
+        return s3.save_notes(eid_of(body), body.get("notes"), body.get("input") or "typed", body.get("drafted_by"))
 
     @app.route("POST", "/api/sources/add")
     def add_source(body, q):
@@ -91,7 +98,7 @@ def build(argv=None):
     def save(body, q):
         eid, doc = eid_of(body), doc_of(body)
         v = s3.save_version(eid, doc, body.get("body"), body.get("input") or "typed", note=body.get("note") or "",
-                            assisted=body.get("assisted"))
+                            assisted=body.get("assisted"), model=str(body.get("drafted_by") or "")[:120] or None)
         return {"version": v, "check": s3.check(eid, doc)}
 
     @app.route("POST", "/api/restore")

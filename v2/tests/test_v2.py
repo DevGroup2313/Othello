@@ -250,11 +250,11 @@ def call(info, path, body=None, token=None, origin=None, key_header="X-Token"):
         return e.code, json.loads(e.read() or b"{}")
 
 
-def wait_job(info, token, limit=60):
+def wait_job(info, token, limit=60, part="jobs"):
     for _ in range(limit * 4):
         code, s = call(info, "/api/state", token=token)
-        if not s["jobs"]["current"]:
-            return s["jobs"]["last"]
+        if not s[part]["current"]:
+            return s[part]["last"]
         time.sleep(0.25)
     raise AssertionError("the job did not finish")
 
@@ -312,7 +312,7 @@ def test_the_whole_path_through_sandboxed_helpers_and_clavis(tmp_path, monkeypat
             assert call(s1, "/api/sources", {"kind": "rss", "name": o["name"],
                                              "url": f"http://{o['ip']}:{srv.server_address[1]}/feed.xml"}, token=t1)[0] == 200
         call(s1, "/api/collect", {}, token=t1)
-        last = wait_job(s1, t1)
+        last = wait_job(s1, t1, part="collecting")
         assert last["status"] == "done" and last["result"]["new"] == 6, last
         steps = call(s1, "/api/state", token=t1)[1]["steps"]     # the guided bar knows what step 1 did
         assert steps["collect"]["new"] == 6 and steps["collect"]["sources"] == 3 and "overlaps" not in steps

@@ -28,6 +28,15 @@ class ApiError(Exception):
         self.status = status
 
 
+class Stream:
+    """A route may return this instead of a dict: work(emit) runs while the reply is open, and each emit({...}) is sent
+    at once as one line of JSON. The last line is {"done": what work returned} or {"error": ..., "status": ...}. If the
+    reader has gone, emit fails, so the work stops as well."""
+
+    def __init__(self, work: Callable):
+        self.work = work
+
+
 class App:
     """Routes: {("GET", "/api/x"): fn(body, query) -> dict}. Static files come from `static`."""
 
@@ -55,10 +64,11 @@ class App:
             def log_message(self, *args):
                 pass
 
-            def _headers(self, code: int, ctype: str, length: int, extra: dict | None = None):
+            def _headers(self, code: int, ctype: str, length: int | None, extra: dict | None = None):
                 self.send_response(code)
                 self.send_header("Content-Type", ctype)
-                self.send_header("Content-Length", str(length))
+                if length is not None:
+                    self.send_header("Content-Length", str(length))
                 self.send_header("Content-Security-Policy", CSP)
                 self.send_header("X-Content-Type-Options", "nosniff")
                 self.send_header("Referrer-Policy", "no-referrer")
@@ -71,6 +81,26 @@ class App:
                 raw = json.dumps(data, ensure_ascii=False, default=str).encode("utf-8")
                 self._headers(code, "application/json; charset=utf-8", len(raw))
                 self.wfile.write(raw)
+
+            def _stream(self, work: Callable) -> None:
+                def emit(data) -> None:
+                    self.wfile.write(json.dumps(data, ensure_ascii=False, default=str).encode("utf-8") + b"\n")
+                    self.wfile.flush()
+                self.close_connection = True      # HTTP/1.0: the end of the reply is the end of the connection
+                self._headers(200, "application/x-ndjson; charset=utf-8", None)
+                try:
+                    emit({"done": work(emit)})
+                except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
+                    pass                          # whoever asked has gone; the work ended with it
+                except Exception as e:
+                    known = isinstance(e, (ApiError, ValueError, PermissionError, ServiceError))
+                    if not known:
+                        traceback.print_exc()
+                    try:
+                        emit({"error": str(e) if known else f"{type(e).__name__}: {e}",
+                              "status": e.status if isinstance(e, ApiError) else 500})
+                    except OSError:
+                        pass
 
             def _host_ok(self) -> bool:
                 host = (self.headers.get("Host") or "").split(":")[0]
@@ -106,6 +136,8 @@ class App:
                     return self._json(400, {"error": "the request is not JSON"})
                 try:
                     result = fn(body, q, self.headers) if fn.__code__.co_argcount >= 3 else fn(body, q)
+                    if isinstance(result, Stream):
+                        return self._stream(result.work)
                     self._json(200, result if result is not None else {"ok": True})
                 except ApiError as e:
                     self._json(e.status, {"error": str(e)})

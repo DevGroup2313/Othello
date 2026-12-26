@@ -37,9 +37,9 @@ class BuiltinProvider(Provider):
         return connector
 
     def chat(self, *, model, system, user, json_schema=None, temperature=None, max_tokens=None,
-             effort=None) -> ChatResult:
+             effort=None, on_text=None) -> ChatResult:
         return self._connector(model, "chat").chat(model=model, system=system, user=user, json_schema=json_schema,
-                                                   temperature=temperature, max_tokens=max_tokens)
+                                                   temperature=temperature, max_tokens=max_tokens, on_text=on_text)
 
     def vision(self, *, model, prompt, images, max_tokens=None) -> ChatResult:
         entry = self.manager.lookup(model)

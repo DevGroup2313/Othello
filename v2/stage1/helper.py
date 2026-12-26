@@ -7,6 +7,7 @@ import threading
 import urllib.parse
 from pathlib import Path
 
+from ..common.drafting import Drafts, begun
 from ..common.helper import Jobs, serve_forever, setup
 from . import countries
 from .pipeline import Stage1
@@ -19,10 +20,13 @@ def build(argv=None):
     args, sb, record, app, clavis, models = setup("stage1", PAGE, argv)
     db = Store(sb.path("data", "stage1.sqlite3"))
     jobs = Jobs(record)
+    collecting = Jobs(record)      # collecting has a place of its own, so events can be researched meanwhile
     s1 = Stage1(sb, db, record, clavis, models, progress=jobs.progress)
     for src in db.all("SELECT url, feed_url FROM sources WHERE kind = 'rss'"):   # sites added earlier, and their feeds, stay reachable
         sb.allow_host(src["url"])
         sb.allow_host(src["feed_url"])
+
+    Drafts(app, record, models, "field_draft_1", {"claim": s1.field_claim, "outlet": s1.field_outlet, "english": s1.field_english})
 
     threading.Thread(target=s1.watch_social_events, name="events-from-social", daemon=True).start()
 
@@ -40,7 +44,7 @@ def build(argv=None):
             clavis_state, clavis_ok = {"error": str(e)}, False
         words = db.one("SELECT SUM(code != 'en') AS other, SUM(code != 'en' AND en IS NOT NULL) AS translated, "
                        "SUM(code != 'en' AND en IS NULL) AS waiting FROM headlines")
-        return {"headlines": {k: v or 0 for k, v in words.items()}, "counts": counts, "steps": db.steps(), "jobs": jobs.state(), "clavis": {"ok": clavis_ok, **clavis_state},
+        return {"headlines": {k: v or 0 for k, v in words.items()}, "counts": counts, "steps": db.steps(), "jobs": jobs.state(), "collecting": collecting.state(), "clavis": {"ok": clavis_ok, **clavis_state},
                 "sources": db.all("SELECT * FROM sources ORDER BY id"), "allowed": sorted(sb.allow)}
 
     @app.route("POST", "/api/sources")
@@ -109,15 +113,22 @@ def build(argv=None):
     @app.route("POST", "/api/headlines")
     def headlines(body, q):
         """The language of every new headline, and the English of those in another one."""
+        if collecting.current:
+            raise ValueError("Headlines are being collected now, and translated at the end of that. Wait for it to finish.")
         return jobs.start("Translating headlines", s1.headlines, about={"step": 1})
 
     @app.route("POST", "/api/headlines/correct")
     def correct(body, q):
-        return s1.correct_headline(str(body.get("text") or ""), body.get("en"), app.session.name())
+        return s1.correct_headline(str(body.get("text") or ""), body.get("en"), app.session.name(), begun(body))
 
     @app.route("POST", "/api/collect")
     def collect(body, q):
-        return jobs.start("Collecting headlines", s1.collect, about={"step": 1})
+        return collecting.start("Collecting headlines", s1.collect, collecting.progress, about={"step": 1})
+
+    @app.route("GET", "/api/collecting")
+    def collecting_now(body, q):
+        """The progress of a collection. The page asks twice a second, only while one runs."""
+        return collecting.state()
 
     @app.route("POST", "/api/overlaps")
     def overlaps(body, q):
@@ -178,7 +189,7 @@ def build(argv=None):
                      "VALUES (?, ?, ?, ?, ?, ?, ?, NULL, 'person', ?)",
                      (int(body["event_id"]), int(body["article_id"]), body.get("kind") or "event", str(body["text"])[:600],
                       body.get("number"), body.get("who"), body.get("quote"), now()))
-        record.add("claim_added", "person", event=body["event_id"], article=body["article_id"])
+        record.add("claim_added", "person", event=body["event_id"], article=body["article_id"], **begun(body))
         return {"id": cid}
 
     @app.route("POST", "/api/claims/remove")
@@ -208,7 +219,7 @@ def build(argv=None):
                 known = countries.of(o["domain"])
                 db.run("UPDATE outlets SET country = ?, country_from = ? WHERE id = ?",
                        (typed or known, app.session.name() if typed else countries.source(o["domain"]) if known else None, int(body["id"])))
-        record.add("outlet_updated", "person", id=body["id"])
+        record.add("outlet_updated", "person", id=body["id"], **begun(body))
 
     @app.route("GET", "/api/outlets")
     def outlets(body, q):
