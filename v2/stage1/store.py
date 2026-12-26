@@ -7,6 +7,8 @@ import json
 import sqlite3
 import threading
 import time
+import unicodedata
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 from . import countries
@@ -40,12 +42,36 @@ CREATE TABLE IF NOT EXISTS found_reports (id INTEGER PRIMARY KEY, event_id INTEG
   copies INTEGER, credit TEXT, article_id INTEGER, found_at TEXT NOT NULL, UNIQUE (event_id, url));
 CREATE TABLE IF NOT EXISTS headlines (text TEXT PRIMARY KEY, code TEXT, language TEXT NOT NULL, language_from TEXT, en TEXT,
   en_by TEXT, note TEXT, at TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS folders (id INTEGER PRIMARY KEY, name TEXT NOT NULL, made_at TEXT NOT NULL, made_by TEXT);
 CREATE TABLE IF NOT EXISTS steps (name TEXT PRIMARY KEY, at TEXT NOT NULL, result TEXT);
 """
 
 
 def now() -> str:
     return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+
+
+def fold(text: str) -> str:
+    """Words as search compares them: "Élection" and "ELECTION" are the same."""
+    text = unicodedata.normalize("NFKD", text or "")
+    return unicodedata.normalize("NFC", "".join(c for c in text if not 0x300 <= ord(c) <= 0x36F)).casefold()
+
+
+def filed(published: str | None, fetched: str) -> tuple[str, str, str]:
+    """The day folder of a headline, whether that day is its "published" or its "collected" one, and its place in the
+    list (UTC). Days are those of this computer's clock. A date that cannot be right (before 1990, or more than a day
+    after the headline was collected) is not used."""
+    got = datetime.fromisoformat(fetched.replace("Z", "+00:00"))
+    try:
+        when = datetime.fromisoformat(str(published or "").strip().replace("Z", "+00:00"))
+        bare = len(str(published).strip()) <= 10                 # a day without a time stays that day everywhere
+        when = when if when.tzinfo else when.replace(tzinfo=timezone.utc)
+        if datetime(1990, 1, 1, tzinfo=timezone.utc) <= when <= got + timedelta(days=1):
+            day = when.strftime("%Y-%m-%d") if bare else when.astimezone().strftime("%Y-%m-%d")
+            return day, "published", when.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    except (ValueError, OverflowError, OSError):
+        pass
+    return got.astimezone().strftime("%Y-%m-%d"), "collected", got.strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
 class Store:
@@ -71,7 +97,26 @@ class Store:
                 if col not in have:
                     c.execute(f"ALTER TABLE events ADD COLUMN {col} TEXT")
             c.execute("CREATE UNIQUE INDEX IF NOT EXISTS events_request ON events (request) WHERE request IS NOT NULL")
+            self._folders(c)
 
+    @staticmethod
+    def _folders(c: sqlite3.Connection) -> None:
+        """Folders came after v2.0.0-test.4: headlines collected before are filed by their days here, once."""
+        have = {r[1] for r in c.execute("PRAGMA table_info(articles)")}
+        for col, kind in (("day", "TEXT"), ("day_is", "TEXT"), ("sort_at", "TEXT"), ("find", "TEXT"), ("folder_id", "INTEGER REFERENCES folders(id)")):
+            if col not in have:
+                c.execute(f"ALTER TABLE articles ADD COLUMN {col} {kind}")
+        if "find" not in {r[1] for r in c.execute("PRAGMA table_info(headlines)")}:
+            c.execute("ALTER TABLE headlines ADD COLUMN find TEXT")          # the English, as search compares it
+        c.executemany("UPDATE articles SET day = ?, day_is = ?, sort_at = ?, find = ? WHERE id = ?",
+                      [(*filed(r["published_at"], r["fetched_at"]), fold(r["headline"]), r["id"])
+                       for r in c.execute("SELECT id, published_at, fetched_at, headline FROM articles WHERE day IS NULL").fetchall()])
+        c.executemany("UPDATE headlines SET find = ? WHERE text = ?",
+                      [(fold(r["en"]), r["text"]) for r in c.execute("SELECT text, en FROM headlines WHERE en IS NOT NULL AND find IS NULL").fetchall()])
+        for name, on in (("articles_new", "articles (sort_at DESC, id DESC)"), ("articles_folder", "articles (folder_id, day, sort_at DESC, id DESC)"),
+                         ("articles_folder_new", "articles (folder_id, sort_at DESC, id DESC)"), ("articles_outlet", "articles (outlet_id, sort_at DESC, id DESC)"),
+                         ("event_articles_article", "event_articles (article_id)"), ("reads_article", "reads (article_id)"), ("claims_article", "claims (article_id)")):
+            c.execute(f"CREATE INDEX IF NOT EXISTS {name} ON {on}")
     def conn(self) -> sqlite3.Connection:
         c = getattr(self._local, "c", None)
         if c is None:
@@ -132,9 +177,10 @@ class Store:
         if row:
             return row["id"], False
         oid = self.outlet(domain, outlet_name)
+        at = now()
         aid = self.run("INSERT INTO articles (outlet_id, url, headline, published_at, time_is, fetched_at, language, "
-                       "source_id, origin) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
-                       (oid, url, headline[:500], published_at, time_is, now(), language, source_id, origin))
+                       "source_id, origin, day, day_is, sort_at, find) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                       (oid, url, headline[:500], published_at, time_is, at, language, source_id, origin, *filed(published_at, at), fold(headline[:500])))
         return aid, True
 
     def step(self, name: str, result: dict) -> None:

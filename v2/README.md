@@ -107,8 +107,8 @@ calling thread, and I am not certain that works there. Typing or pasting the pat
 
 ## Draft with AI
 
-Every box in which a person writes words of their own has a "Draft with AI" button: an outlet's notes, an article's claim and
-a headline's corrected English in Stage 1, search words, a post's note and a new event's title in Stage 2, and the thoughts, fact sheet and story in Stage 3. The
+Every box in which a person writes words of their own has a "Draft with AI" button: an outlet's notes, an article's claim, a
+folder's name and a headline's corrected English in Stage 1, search words, a post's note and a new event's title in Stage 2, and the thoughts, fact sheet and story in Stage 3. The
 draft appears in the box as the model writes it. Nothing is saved until the person saves it, and it can be changed first. The
 button uses the text model chosen in Settings. The record keeps every draft with the model's name, its version, the whole prompt
 and the text (`v2/common/drafting.py`). A model that does not answer says why, beside the button.
@@ -145,6 +145,13 @@ matches it to the address it was given, so the outlet's flag is still recorded f
    While it runs, a panel shows the source being read ("BBC News RSS, 4 of 10"), a bar for the whole run, and the headlines
    collected, duplicates skipped and errors so far. At the end it gives a summary and names any source that failed. The rest
    of Othello can be used meanwhile.
+   **Folders.** Under Headlines, each headline goes by itself into the folder of its day, inside its month: the day it was
+   published or, when its source gives no usable date, the day it was collected (the list then says "collected"). Days are those of
+   your computer's clock. You can make folders of your own, rename, merge and delete them, and move headlines between them. A
+   headline you moved stays where you put it. A day or month can be merged into a folder of yours, but not renamed or deleted.
+   Deleting a folder deletes no headline: they go back to their days. "By event" shows each event's headlines together; they
+   also stay in their own folders. The search looks through every folder, in the original and in English, with filters for source,
+   country, language, date and event. A page holds 100 headlines. Every change to a folder is in the record (`v2/stage1/folders.py`).
 2. **Find events.** Headlines from two or more outlets are grouped when their wording is
    similar and they appeared within 72 hours of each other (both can be changed in Settings). The grouping can be wrong, so each article has a
    "Remove from this event" button.

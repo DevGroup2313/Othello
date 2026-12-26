@@ -8,6 +8,8 @@ installed, and neither touches the other's data.
   beside the button. A key or server address changed in Settings is used at once; before, Othello had to be started again.
 * **Draft with AI** in every box where a person writes. The draft can be changed before saving, and the record keeps the model, its version and the prompt.
 * **Collecting headlines** shows the source being read, the whole run's progress, counts, and any source that failed.
+* **Folders for headlines.** Each headline goes into the folder of its day. You can make folders of your own, move headlines, and search every
+  folder at once. Headlines collected with an earlier test build are filed when Othello v2 first opens. "Find events" is much faster with many headlines.
 * **Saved posts**, a small window over the page in the Clavis tab and Social Sources. One press keeps the page that is open.
 
 **Which file to download**

@@ -5,7 +5,7 @@ from __future__ import annotations
 import math
 import re
 import unicodedata
-from collections import Counter
+from collections import Counter, defaultdict
 
 STOP = set("""a an the and or but if then of to in on at by for from with without about as is are was were be been being has
 have had do does did not no this that these those it its they them their there here what which who whom whose when where why
@@ -61,6 +61,36 @@ def cosine(a: dict[str, float], b: dict[str, float]) -> float:
     if len(a) > len(b):
         a, b = b, a
     return sum(x * b.get(w, 0.0) for w, x in a.items())
+
+
+def similar_pairs(vecs: list[dict[str, float]], times: list, threshold: float, near) -> list[tuple[int, int]]:
+    """Every pair whose cosine is at least `threshold` (above 0) and whose times are at most `near` apart; one without a
+    time is near to all. Exactly what comparing every pair gives, for unit vectors, without comparing them all: two texts
+    that share none of the weightiest words of one of them cannot be alike enough, so only those that share one are compared."""
+    order = sorted(range(len(vecs)), key=lambda i: (times[i] is not None, times[i] if times[i] is not None else 0))
+    rare = defaultdict(int)
+    for v in vecs:
+        for w in v:
+            rare[w] += 1
+    undated, dated = defaultdict(list), defaultdict(list)      # word -> the texts met so far that have it, oldest first
+    pairs = []
+    for i in order:
+        v, t = vecs[i], times[i]
+        left, met = sum(x * x for x in v.values()), set()
+        for w in sorted(v, key=lambda w: rare[w]):
+            if math.sqrt(max(left, 0.0)) < threshold - 1e-9:
+                break                                           # the words left cannot reach the threshold by themselves
+            left -= v[w] * v[w]
+            met.update(undated.get(w, ()))
+            if t is not None:
+                for j in reversed(dated.get(w, ())):
+                    if t - times[j] > near:
+                        break
+                    met.add(j)
+        pairs += [(min(i, j), max(i, j)) for j in met if cosine(v, vecs[j]) >= threshold]
+        for w in v:
+            (undated if t is None else dated)[w].append(i)
+    return pairs
 
 
 def jaccard(a: set, b: set) -> float:

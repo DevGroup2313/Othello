@@ -11,7 +11,7 @@
 <div class="lead soft">Collects headlines from your news sources, finds the stories that several outlets report, and compares what each outlet says.
   <details class="help"><summary>How this works</summary>
     <ol>
-      <li><strong>Collect headlines</strong> from the news feeds and GDELT searches listed under Sources.</li>
+      <li><strong>Collect headlines</strong> from the news feeds and GDELT searches listed under Sources. Each one goes into the folder of its day, under Headlines; you can move them into folders of your own.</li>
       <li><strong>Find events.</strong> An event is a story that two or more outlets published within 72 hours, in similar words. The grouping can be wrong, so each article has “Remove from this event”.</li>
       <li><strong>Research</strong> an event. Each article is read through Clavis, built into Othello. Clavis honours each site's robots.txt and waits between requests to one site. It also looks for other outlets' reports of the same story through GDELT, Wikipedia's Current events pages and the outlets' own news sitemaps. A model lists each article's claims, then compares the outlets: what they agree on, where they conflict, and what only one outlet reported.</li>
       <li><strong>Send to Stages 2 and 3</strong>: Stage 2 looks for reactions on social media, which you search yourself; Stage 3 is where you write, citing the outlets' claims.</li>
@@ -25,6 +25,7 @@
 <div id="tabs"></div>
 <div id="view"></div>
 <script src="/common/base.js"></script>
+<script src="folders.js"></script>
 <script src="app.js"></script>
 </body>
 </html>

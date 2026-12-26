@@ -349,17 +349,6 @@ function languagesLine() {
       h("span", { class: "soft" }, " If they stay waiting, an admin can download the translator in Settings, under Models on this computer.")] : null);
 }
 
-async function headlines() {
-  const { articles } = await api("/api/articles");
-  const url = h("input", { class: "grow", placeholder: "Article address" }), head = h("input", { class: "grow", placeholder: "Headline" });
-  fill(view, languagesLine(), h("div", { class: "panel row" }, url, head, h("button", { onclick: async () => { await api("/api/articles", { rows: [{ url: url.value, headline: head.value }] }); draw(); } }, "Add by hand")),
-    h("table", {}, h("tr", {}, h("th", { class: "name" }, "Outlet"), h("th", {}, "Headline"), h("th", { class: "nowrap" }, "Time"), h("th", {}, "Event")),
-      articles.map(a => h("tr", {}, h("td", { class: "name", title: a.outlet }, a.outlet_name || a.outlet), h("td", {}, headline(a, undefined, correct)),
-        h("td", { class: "small nowrap" }, short(a.published_at)),
-        h("td", { class: "small" }, a.event_id ? h("a", { href: "#", title: a.event_title, onclick: ev => { ev.preventDefault(); focusEvent = a.event_id; T.pick("events"); } },
-          a.event_title.length > 48 ? a.event_title.slice(0, 47).trimEnd() + "…" : a.event_title) : "")))));
-}
-
 async function record() {
   const r = await api("/api/record");
   fill(view, h("p", { class: "soft" }, r.check.ok ? `Stage 1's record is unbroken (${r.check.entries} entries).` : `The record was changed at line ${r.check.first_bad_line}.`),

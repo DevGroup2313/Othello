@@ -18,10 +18,10 @@ from ..common import settings as stage_settings
 from ..common.clients import Clavis, Models, ServiceError, parse_json_reply
 from ..common.record import Record
 from ..common.sandbox import Sandbox, handover_doc
-from ..common.text import cosine, tfidf_vectors
+from ..common.text import cosine, similar_pairs, tfidf_vectors
 from . import prompts
 from .feeds import FeedFinder
-from .store import Store, now
+from .store import Store, fold, now
 
 # The tested values. An admin can change them in Settings (1 · News outlets); v2/common/settings.py has the ranges.
 _TESTED = stage_settings.defaults("stage1")
@@ -63,6 +63,7 @@ class Stage1:
         stats = {"sources": 0, "new": 0, "seen": 0, "errors": []}
         sources = self.db.all("SELECT * FROM sources WHERE enabled = 1")
         steps, read = len(sources) + 1, []
+        last = self.db.one("SELECT COALESCE(MAX(id), 0) AS id FROM articles")["id"]
 
         def tell(done, message, **more):
             progress(done, steps, message, new=stats["new"], duplicates=stats["seen"] - stats["new"],
@@ -118,7 +119,8 @@ class Stage1:
         tell(len(sources), "Languages of the new headlines", source=None, phase="languages")
         words = self.headlines(progress=lambda d, t, m: tell(len(sources) + d / max(t, 1), m, source=None, phase="languages"))
         stats["translated"] = words["translated"]
-        self.record.add("collected", "system", **stats)
+        filed = self.db.all("SELECT day, COUNT(*) AS n FROM articles WHERE id > ? AND origin = 'feed' GROUP BY day ORDER BY day DESC LIMIT 40", (last,))
+        self.record.add("collected", "system", **stats, filed_in_date_folders={r["day"]: r["n"] for r in filed})
         self.db.step("collect", {"new": stats["new"], "seen": stats["seen"], "sources": stats["sources"],
                                  "problems": len(stats["errors"])})
         return {**stats, "read": read, "problem": words["problem"]}
@@ -146,11 +148,11 @@ class Stage1:
                 out["problem"] = str(e)
                 break
             for r, h in zip(part, got["rows"]):
-                self.db.run("INSERT INTO headlines (text, code, language, language_from, en, en_by, note, at) VALUES (?, ?, ?, ?, ?, ?, ?, ?) "
-                            "ON CONFLICT (text) DO UPDATE SET en = excluded.en, en_by = excluded.en_by, note = excluded.note, at = excluded.at "
+                self.db.run("INSERT INTO headlines (text, code, language, language_from, en, en_by, note, at, find) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) "
+                            "ON CONFLICT (text) DO UPDATE SET en = excluded.en, en_by = excluded.en_by, note = excluded.note, at = excluded.at, find = excluded.find "
                             "WHERE headlines.en_by IS NULL",
                             (r["text"], h.get("code"), h["language"], h.get("language_from"), h.get("en"),
-                             "MADLAD-400 3B" if h.get("en") else None, h.get("note"), now()))
+                             "MADLAD-400 3B" if h.get("en") else None, h.get("note"), now(), fold(h["en"]) if h.get("en") else None))
                 out["checked"] += 1
                 out["translated"] += bool(h.get("en"))
                 out["waiting"] += h.get("code") not in ("en", None) and not h.get("en") and not h.get("note")
@@ -164,8 +166,8 @@ class Stage1:
         english = " ".join(str(english or "").split())[:600]
         if not self.db.one("SELECT 1 FROM headlines WHERE text = ?", (text,)):
             raise ValueError("That headline is not in the list.")
-        self.db.run("UPDATE headlines SET en = ?, en_by = ?, note = NULL, at = ? WHERE text = ?",
-                    (english or None, by if english else None, now(), text))
+        self.db.run("UPDATE headlines SET en = ?, en_by = ?, note = NULL, at = ?, find = ? WHERE text = ?",
+                    (english or None, by if english else None, now(), fold(english) if english else None, text))
         self.record.add("headline_translation_corrected" if english else "headline_translation_removed", by, headline=text[:200], **(drafted or {}))
         return {"en": english or None}
 
@@ -226,14 +228,8 @@ class Stage1:
                 parent[i] = parent[parent[i]]
                 i = parent[i]
             return i
-        for i in range(len(arts)):
-            ti = parse_time(arts[i]["published_at"])
-            for j in range(i + 1, len(arts)):
-                tj = parse_time(arts[j]["published_at"])
-                if ti and tj and abs(ti - tj) > timedelta(hours=hours):
-                    continue
-                if cosine(vecs[i], vecs[j]) >= threshold:
-                    parent[find(i)] = find(j)
+        for i, j in similar_pairs(vecs, [parse_time(a["published_at"]) for a in arts], threshold, timedelta(hours=hours)):
+            parent[find(i)] = find(j)
         groups = defaultdict(list)
         for i in range(len(arts)):
             groups[find(i)].append(i)

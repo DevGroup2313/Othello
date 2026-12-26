@@ -10,6 +10,7 @@ from pathlib import Path
 from ..common.drafting import Drafts, begun
 from ..common.helper import Jobs, serve_forever, setup
 from . import countries
+from .folders import Folders
 from .pipeline import Stage1
 from .store import Store, now
 
@@ -26,7 +27,8 @@ def build(argv=None):
         sb.allow_host(src["url"])
         sb.allow_host(src["feed_url"])
 
-    Drafts(app, record, models, "field_draft_1", {"claim": s1.field_claim, "outlet": s1.field_outlet, "english": s1.field_english})
+    folders = Folders(db, record, s1.titled)
+    Drafts(app, record, models, "field_draft_1", {"claim": s1.field_claim, "outlet": s1.field_outlet, "english": s1.field_english, "folder": folders.field_name})
 
     threading.Thread(target=s1.watch_social_events, name="events-from-social", daemon=True).start()
 
@@ -93,15 +95,36 @@ def build(argv=None):
 
     @app.route("GET", "/api/articles")
     def list_articles(body, q):
-        return {"articles": db.dress([{**a, "event_title": s1.titled({"title": a["event_title"]})["title"] if a["event_title"] else None}
-                                      for a in db.all("SELECT a.id, a.url, a.headline, a.published_at, a.time_is, a.origin, o.domain AS outlet, "
-                                   "o.name AS outlet_name, "
-                                   "(SELECT GROUP_CONCAT(event_id) FROM event_articles WHERE article_id = a.id) AS events, "
-                                   "(SELECT e.id FROM event_articles ea JOIN events e ON e.id = ea.event_id "
-                                   " WHERE ea.article_id = a.id ORDER BY e.id LIMIT 1) AS event_id, "
-                                   "(SELECT e.title FROM event_articles ea JOIN events e ON e.id = ea.event_id "
-                                   " WHERE ea.article_id = a.id ORDER BY e.id LIMIT 1) AS event_title "
-                                   "FROM articles a JOIN outlets o ON o.id = a.outlet_id ORDER BY a.published_at DESC LIMIT 500")])}
+        """One page of a folder, or of a search. Words and names come in the address, so they are decoded here."""
+        return folders.page({k: urllib.parse.unquote_plus(v) for k, v in q.items()})
+
+    @app.route("GET", "/api/folders")
+    def all_folders(body, q):
+        return folders.tree()
+
+    @app.route("POST", "/api/folders")
+    def make_folder(body, q):
+        """A new folder and, when headlines were selected, those in it."""
+        got = folders.create(body.get("name"), app.session.name(), **begun(body))
+        if body.get("ids"):
+            got["moved"] = folders.move(body["ids"], got["id"], app.session.name())["moved"]
+        return got
+
+    @app.route("POST", "/api/folders/rename")
+    def rename_folder(body, q):
+        return folders.rename(body.get("id"), body.get("name"), app.session.name(), **begun(body))
+
+    @app.route("POST", "/api/folders/merge")
+    def merge_folder(body, q):
+        return folders.merge(body.get("folder"), body.get("into"), app.session.name())
+
+    @app.route("POST", "/api/folders/delete")
+    def delete_folder(body, q):
+        return folders.delete(body.get("id"), app.session.name())
+
+    @app.route("POST", "/api/folders/move")
+    def move_headlines(body, q):
+        return folders.move(body.get("ids"), body.get("into"), app.session.name())
 
     def event_title(eid: int) -> str:
         e = db.one("SELECT title FROM events WHERE id = ?", (eid,))
