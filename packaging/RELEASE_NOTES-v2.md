@@ -30,7 +30,7 @@ language and translation of headlines need macOS 14 or later, by their libraries
   internet. The earlier portable copy (v2.0.0-test.1) can fail with "Failed to resolve
   Python.Runtime.Loader.Initialize": right-click the .zip, choose Properties, tick Unblock, press OK, and extract it
   again; or use the installer.
-* Mac: macOS may ask whether Othello v2 may "find devices on local networks". It asked once on GitHub's Intel Mac while a YouTube page was open;
+* Mac: macOS may ask whether Othello v2 may "find devices on local networks". It asked on GitHub's Intel Mac, once with a YouTube page open and once with only example.com;
   the cause is not confirmed. Othello itself does not look for devices, so you can press Don't Allow, unless your models run on another computer in your network.
 
 **First start.**
