@@ -29,7 +29,10 @@ CLAVIS_CODE = [CLAVIS / "platforms" / "desktop" / f for f in ("service.py", "res
 if len(CLAVIS_CODE) < 8:
     raise SystemExit("Clavis Othello's social connectors are missing: run  git submodule update --init  first")
 CLAVIS_FILES = CLAVIS_CODE + [CLAVIS / f for f in ("platforms/othello/bridge.js", "clavis.html", "sw.js", "app.json",
-                                                  "icons/seal-32.png", "icons/seal-192.png", "README.md")]
+                                                  "icons/seal-32.png", "icons/seal-192.png", "README.md",
+                                                  "platforms/othello/saved/index.html", "platforms/othello/saved/note.css",
+                                                  "platforms/othello/saved/saved.css", "platforms/othello/saved/saved.js",
+                                                  "platforms/othello/saved/floating.js")]
 for f in CLAVIS_FILES:
     if not f.is_file():
         raise SystemExit(f"{f} is missing: run  git submodule update --init  first")

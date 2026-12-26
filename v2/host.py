@@ -463,12 +463,17 @@ class Host:
         from v2.social import SocialViews
         self.social = SocialViews(self.host_dir / "social", self.social_connectors, self.link_from_window,
                                   log=lambda m: self.record.add("social_sources", "system", note=m))
+        from v2.clavis import clavis_dir
+        from v2.saved import SavedPosts
+        self.saved = SavedPosts(self.host_dir, log=lambda m: self.record.add("saved_posts", "system", note=m))
+        self.saved_page = (clavis_dir() or ROOT / "none") / "platforms" / "othello" / "saved"     # its page is Clavis Othello's
         self.link_asked = 0                      # counts links sent to the Clavis tab, so the page knows to show it
         self.builtin_clavis = builtin_clavis and not clavis_service
         self.extra_allow = extra_allow or {}
         self.require_sign_in = require_sign_in
         self._stop = threading.Event()
         self.shell = App(ROOT / "shell", name="shell")
+        self.shell.folders["saved"] = self.saved_page
         self.gw = App(ROOT / "no-pages", name="gateway")   # the gateway serves no pages, only model calls
         self._routes()
 
@@ -771,6 +776,58 @@ class Host:
                                visible=bool(body.get("visible")) and bool(self.clavis and self.clavis.state == "running"))
             except TypeError:
                 raise ValueError("a place is four numbers")
+            self.saved.front()
+
+        # -------------------------------------------------- the Saved posts window (v2/saved.py)
+
+        @s.route("GET", "/api/saved")
+        def saved(body, q):
+            w = self.saved.state()
+            return {"items": sorted(self.saved.items() + self.stage2_posts(), key=lambda x: x["saved_at"] or "", reverse=True),
+                    "window": w, "room": [self.saved.room["w"], self.saved.room["h"]], "native": self.saved.view.native, "problem": self.saved.view.problem}
+
+        @s.route("GET", "/api/saved/window")
+        def saved_window(body, q):
+            return {"window": self.saved.state(), "native": self.saved.view.native, "count": len(self.saved.items())}
+
+        @s.route("POST", "/api/saved/window")
+        def saved_change(body, q):
+            if body.get("open") and not (self.saved_page / "index.html").is_file():
+                raise ValueError(NO_CLAVIS)
+            return {"window": self.saved.set_window(body)}
+
+        @s.route("POST", "/api/saved/room")
+        def saved_room(body, q):
+            self.saved.set_room(body.get("w") or 1200, body.get("h") or 800, body.get("ratio") or 1)
+
+        @s.route("POST", "/api/saved/add")
+        def saved_add(body, q):
+            """One press: the page that is open now. In a web browser Othello's page says which one that is."""
+            return self.save_post(str(body.get("url") or ""), str(body.get("title") or ""))
+
+        @s.route("POST", "/api/saved/remove")
+        def saved_remove(body, q):
+            gone = self.saved.remove(str(body.get("id") or ""))
+            self.record.add("saved_post_removed", "person", url=gone["url"], title=gone["title"])
+
+        @s.route("POST", "/api/saved/open")
+        def saved_open(body, q):
+            """A saved item's link opens in the Clavis tab, as every link in Othello does."""
+            if not self.tab.native:
+                return {"url": str(body.get("url") or "")}      # the page around the window opens it
+            got = self.open_in_clavis(str(body.get("url") or ""))
+            self.link_asked += 1
+            return got
+
+        @s.route("POST", "/plugin/save", open_route=True)
+        def plugin_save(body, q, headers):
+            """“Save post” on one of Clavis's own results. The plugin's key opens this, and only while someone is signed in."""
+            c = self.clavis
+            if c is None or not secrets.compare_digest(headers.get("X-Plugin-Key") or "", c.window_key):
+                raise ApiError(403, "not allowed")
+            if self.require_sign_in and not self.user:
+                raise PermissionError("Sign in to Othello first.")
+            return self.save_post(*(str(body.get(k) or "") for k in ("url", "title", "source", "date")))
 
         @s.route("POST", "/api/social/place")
         def social_place(body, q):
@@ -780,6 +837,7 @@ class Host:
                                   ratio=body.get("ratio") or 1, visible=bool(body.get("visible")))
             except TypeError:
                 raise ValueError("a place is four numbers")
+            self.saved.front()
 
         @s.route("POST", "/api/clavis/restart")
         def clavis_restart(body, q):
@@ -899,6 +957,7 @@ class Host:
         if self.user:
             self.record.add("signed_out", self.user["username"])
         self.user = None
+        self.saved.set_window({"open": False})
         self.tab.place(0, 0, 0, 0, visible=False)
         self.social.close_all()
         for sid in self.stage_info:
@@ -940,6 +999,59 @@ class Host:
             self.link_asked += 1
         threading.Thread(target=go, name="link", daemon=True).start()
 
+    # -------------------------------------------------- saved posts
+
+    def page_in_view(self) -> dict:
+        """The page a person is looking at in the Clavis tab or in Social Sources: its address and its title."""
+        for tab in [self.tab, *self.social.tabs.values()]:
+            if tab.place_["visible"]:
+                return {"url": tab.state["url"], "title": tab.state["title"]}
+        raise ValueError("Open a page in Clavis or in Social Sources first, then save it.")
+
+    def save_post(self, url: str = "", title: str = "", source: str = "", date: str = "") -> dict:
+        if not url:
+            url, title = self.page_in_view().values()
+        home = self.clavis.home if self.clavis else None
+        if home and url.startswith(home):
+            raise ValueError("This is one of Clavis's own pages. Press “Save post” on a result, or open the page you want to keep.")
+        by = f"{self.user['name']} ({self.user['username']})" if self.user else "a person"
+        got = self.saved.add(url, by, title, source, date)
+        if not got["already"]:
+            self.record.add("saved_post_added", "person", url=got["url"], title=got["title"])
+            threading.Thread(target=self.describe_saved, args=(got,), name="saved-post", daemon=True).start()
+        return got
+
+    def describe_saved(self, item: dict) -> None:
+        """The source and date are asked for after saving, so the press never waits: a platform's connector knows them from
+        the address, and Clavis reads them on a news page (honouring robots.txt). What nobody says stays unknown."""
+        from v2.saved import platform_of
+        c = self.clavis
+        if c is None or c.state != "running":
+            return
+        try:
+            if platform_of(item["url"]) in ("x", "tiktok", "youtube"):
+                ask = self.gateway.profile()["stages"]["stage2"]["embed"]        # an admin's choice, as in Stage 2
+                got = c.ask("/v1/social/post", {"url": item["url"], "title": item["title"] or "", "selected": "", "ask": ask}, timeout=20)
+                self.saved.learn(item["id"], title=got.get("title"), source=got.get("author"), date=got.get("posted_at"))
+            elif not item["date"]:
+                got = c.ask("/v1/read", {"url": item["url"]}, timeout=40)
+                self.saved.learn(item["id"], title=None if item["title"] else got.get("title"), source=got.get("site"), date=got.get("published"))
+        except Exception:
+            pass                                 # a page that may not be read, or no single post: the item stays as it is
+
+    def stage2_posts(self) -> list[dict]:
+        """The posts saved in Stage 2, for the Saved posts window to list. Asked of Stage 2 itself; if it is away, none."""
+        import urllib.request
+        info = self.stage_info.get("stage2") or {}
+        if not info.get("url"):
+            return []
+        try:
+            req = urllib.request.Request(info["url"] + "api/posts/brief", headers={"X-Token": info["token"]})
+            with urllib.request.build_opener(urllib.request.ProxyHandler({})).open(req, timeout=4) as r:
+                return [{**p, "stage2": True} for p in json.loads(r.read())["posts"]]
+        except (OSError, ValueError, KeyError):
+            return []
+
     def shell_record_person(self) -> None:
         self.record.person = lambda: f"{self.user['name']} ({self.user['username']})" if self.user else None
 
@@ -949,6 +1061,8 @@ class Host:
         from v2.webtab import keep_links_inside
         self.tab.attach(window)
         self.social.attach(window)
+        self.saved.view.home = f"http://127.0.0.1:{self.shell.port}/saved/index.html"
+        self.saved.view.attach(window)
 
         def keep():
             keep_links_inside(self.link_from_window)     # returns nothing: pywebview reads what an event's reader returns

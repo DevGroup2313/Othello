@@ -41,7 +41,7 @@ const ClavisTab = (() => {
       if (last.asked !== asked) { asked = last.asked; show("clavis"); }   // a link came from Othello's window itself
       draw();
     } catch (e) { /* the host is closing, or signed out */ }
-    timer = setTimeout(look, on ? 700 : 2500);
+    timer = setTimeout(look, on || Saved.isOpen() ? 700 : 2500);     // a link in the Saved posts window opens here
   }
 
   const ready = () => last && last.state === "running";
@@ -125,6 +125,6 @@ const ClavisTab = (() => {
   }
   async function again() { try { await api("/api/clavis/restart", {}); } catch (e) { /* said by the next look */ } drawn = ""; setTimeout(look, 200); }
 
-  return { start, open, shown(now) { on = now; if (last) { if (on) { drawn = drawn === "reader" ? drawn : ""; look(); } place(); } },
+  return { start, open, address, title: () => (last && last.native ? last.view.title : ""), shown(now) { on = now; if (last) { if (on) { drawn = drawn === "reader" ? drawn : ""; look(); } place(); } },
     hide() { on = false; return Promise.resolve(place()); } };
 })();

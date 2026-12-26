@@ -18,7 +18,9 @@ body.in-social #view { flex: 1; min-height: 0; display: flex; }
 #social-strip { background: var(--conflict); border-radius: 8px; padding: 7px 10px; font-size: 13px; }
 #social-strip.bad { color: var(--bad); }
 #social-strip .row { margin-top: 6px; }
-#social-room { flex: 1; min-height: 120px; border: 1px solid var(--line); border-radius: 8px; overflow: auto; background: var(--panel); }
+.social > .social-body { flex: 1; min-height: 120px; display: flex; gap: 6px; }
+.social .saved-side { border: 1px solid var(--line); border-radius: 8px; }
+#social-room { flex: 1; min-width: 0; border: 1px solid var(--line); border-radius: 8px; overflow: auto; background: var(--panel); }
 #social-room .note { max-width: 560px; margin: 8vh auto 0; padding: 0 20px; }
 #social-foot { padding-top: 2px; }
 #social-foot input { min-width: 240px; }

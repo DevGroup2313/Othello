@@ -2,15 +2,13 @@ Test build of **Othello v2**, which comes with **Clavis Othello**, a separate pr
 Its results must be checked by a person before any use. It is a separate program from Othello (v1): both can be
 installed, and neither touches the other's data.
 
-**New since v2.0.0-test.3**
+**New since v2.0.0-test.4**
 
-* **Social Sources**, a new part of Stage 2, needs no event. X, TikTok and YouTube open on their own pages inside Othello's window.
-  You can sign in with your own account, search, and press **Save to Othello** on a post. No API key and no payment is needed.
-* **Saved posts** can belong to no event, one event or several. The same post is kept once.
-* **A new event can begin from posts.** Stage 1 marks it "began from social media", and its news can then be searched for.
-* A comment is credited to the person who wrote it, not to the author of the post above it.
-* "Sign out and forget" removes one platform's sign-in from this computer.
-* Posts saved by an earlier test build are carried over.
+* **Writing in Stage 3.** The model's words appear in the box as they are written. If the model cannot answer, the reason stands
+  beside the button. A key or server address changed in Settings is used at once; before, Othello had to be started again.
+* **Draft with AI** in every box where a person writes. The draft can be changed before saving, and the record keeps the model, its version and the prompt.
+* **Collecting headlines** shows the source being read, the whole run's progress, counts, and any source that failed.
+* **Saved posts**, a small window over the page in the Clavis tab and Social Sources. One press keeps the page that is open.
 
 **Which file to download**
 
@@ -46,7 +44,7 @@ language and translation of headlines need macOS 14 or later, by their libraries
 * Stage 2: X, TikTok and YouTube open under Social Sources; Instagram, Facebook and Reddit open in a research window from an event. You can sign in there with your own account and look at posts yourself. Othello does not scrape or collect posts on its own.
 * Stage 3: choose an event, note your thoughts, then follow the five steps at the top of the page.
 
-**Not yet tried on a real computer.** GitHub's Windows and Mac machines opened the Clavis tab and a link in it, opened a
+**Not yet tried on a real computer.** The API services were not tried with a real key: writing was tested with a stand-in model. GitHub's Windows and Mac machines opened the Clavis tab and a link in it, opened a
 YouTube page under Stage 2, and ended the plugin while Othello went on. X and TikTok were opened on Linux only. The translator's model was tried on Linux only. Signing in to the social media platforms was not tried.
 A platform may refuse it, and "Sign in with Google" is the likeliest to be refused. On macOS before 14 a sign-in lasts only while Othello is open. "Choose a file…" in Settings was not opened on a Mac or Windows
 computer; typing or pasting the file's path always works. A machine translation can be wrong: read the original where it matters.

@@ -903,7 +903,8 @@ def test_the_packaging_recipe_carries_the_pages_and_clavis():
     for part in ("v2/shell", "v2/common/page", "v2/stage1/page", "v2/stage2/page"):
         assert f'"{part}"' in spec and (ROOT / part).is_dir()
     for f in ("platforms/desktop/service.py", "platforms/desktop/research.py", "platforms/desktop/app.py", "platforms/othello/clavis_othello.py",
-              "platforms/othello/bridge.js", "clavis.html", "sw.js", "app.json"):
+              "platforms/othello/bridge.js", "clavis.html", "sw.js", "app.json", "platforms/othello/saved/index.html", "platforms/othello/saved/note.css",
+              "platforms/othello/saved/saved.css", "platforms/othello/saved/saved.js", "platforms/othello/saved/floating.js"):
         assert (ROOT / "vendor" / "clavis-othello" / f).is_file() and f.rsplit("/", 1)[-1] in spec
     from v2.clavis import plugin_command
     assert 'CLAVIS_NAME = "Clavis Othello"' in spec and "Clavis Othello.exe" in __import__("inspect").getsource(plugin_command)

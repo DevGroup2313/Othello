@@ -41,6 +41,7 @@ async function boot() {
   for (const b of document.querySelectorAll("#nav [data-view]")) { navButtons[b.dataset.view] = b; b.onclick = () => show(b.dataset.view); }
   drawHandovers(cfg.handovers);
   ClavisTab.start();
+  Saved.start();
   let start = cfg.stages[0].id;
   try { start = localStorage.getItem("shell:view") || start; } catch (e) { /* ignore */ }
   show(navButtons[start] ? start : cfg.stages[0].id);

@@ -171,6 +171,13 @@ def build(argv=None):
 
     # -------------------------------------------------- posts and events
 
+    @app.route("GET", "/api/posts/brief")
+    def brief_posts(body, q):
+        """For Othello's Saved posts window: what each post is, and where. Not the note, the picture or the reading."""
+        return {"posts": [{"id": f"stage2-{p['id']}", "url": p["url"], "title": (p["title"] or p["selected"] or "")[:200], "source": p["handle"],
+                           "platform": PLATFORMS.get(p["platform"], p["platform"]), "date": p["posted_at"], "saved_at": p["saved_at"], "by": p["by"]}
+                          for p in s2.posts()[:500]]}
+
     @app.route("POST", "/api/posts/attach")
     def attach(body, q):
         return s2.attach(body.get("ids"), int(body["event_id"]), app.session.name())

@@ -45,6 +45,7 @@ class App:
         self.token = token or secrets.token_urlsafe(24)
         self.routes: dict[tuple[str, str], Callable] = {}
         self.open_routes: dict[tuple[str, str], Callable] = {}   # authenticated their own way (e.g. Clavis's Save panel)
+        self.folders: dict[str, Path] = {}       # further folders of page files, by the first part of their address
         self.name = name
         self.port = 0
         self.gate: Callable | None = None   # gate(method, path) -> an error message while no one may act (not signed in)
@@ -154,6 +155,9 @@ class App:
                 root = app.static
                 if rel.startswith("common/"):          # the look and the small script every page shares
                     root, rel = COMMON_PAGE, rel[len("common/"):]
+                for name, folder in app.folders.items():
+                    if rel.startswith(name + "/"):
+                        root, rel = folder, rel[len(name) + 1:]
                 target = (root / rel).resolve()
                 if root.resolve() not in target.parents or not target.is_file():
                     return self._json(404, {"error": "not found"})

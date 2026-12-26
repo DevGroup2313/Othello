@@ -88,6 +88,16 @@ def check_tab(report: str) -> int:
             step("a link opens in the tab", until(lambda: shown("example.com") and view().get("visible")), host.tab.state)
             time.sleep(1)
             out["picture_link"] = picture(Path(report).with_suffix(".link.png"))
+            # the Saved posts window: a small view above the page, which stays as it is
+            js("[...document.querySelectorAll('#clavis-side button')].find(b=>b.textContent.includes('Save this page')).click()")
+            step("one press saves the page that is open", until(lambda: any("example.com" in i["url"] for i in host.saved.items())), host.saved.items())
+            js("[...document.querySelectorAll('#clavis-side button')].find(b=>b.textContent.includes('Saved posts')).click()")
+            step("the Saved posts window opens over the page", until(lambda: host.saved.window.get("open") and host.saved.view.view is not None
+                 and not host.saved.view.state["loading"]) and "example.com" in host.tab.state["url"], host.saved.view.state)
+            time.sleep(2)
+            out["picture_saved"] = picture(Path(report).with_suffix(".saved.png"))
+            js("[...document.querySelectorAll('#clavis-side button')].find(b=>b.textContent.includes('Saved posts')).click()")
+            step("the Saved posts window closes", until(lambda: host.saved.view.place_["visible"] is False) and not host.saved.view.problem, host.saved.view.problem or "")
             press("News outlets")
             # Othello's own links have no address, so this one is made here: the kind that would leave for another browser.
             # (On a Mac the window library ignores a window that only a script asks for, so a link is pressed.)

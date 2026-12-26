@@ -29,10 +29,25 @@ const Social = (() => {
     foot = h("div", { class: "row small", id: "social-foot" });
     el = h("div", { class: "social" },
       h("div", { class: "row social-top" }, tabsRow, box, h("button", { onclick: search }, "Search"), aiDraft(box, "words", "social", () => ({ event_id: event })), h("label", { class: "row small soft" }, "Save to", target)),
-      bar, strip, room, foot);
+      bar, strip, h("div", { class: "social-body" }, room, side()), foot);
     new ResizeObserver(place).observe(room);
     addEventListener("resize", place); addEventListener("scroll", place, true);
   }
+
+  // the same sidebar as in the Clavis tab. The window it opens is Othello's own, laid over the platform's page, so this
+  // page only asks for it.
+  function side() {
+    const ask = what => () => window.parent.postMessage({ othello: what }, "*");
+    return h("aside", { class: "saved-side", "aria-label": "Saved posts" },
+      h("button", { id: "saved-button", title: "Opens your saved posts in a small window over this page", onclick: ask("saved-toggle") }, h("span", { "aria-hidden": "true" }, "▤"), "Saved posts"),
+      h("button", { title: "Keeps this page's title and address in Saved posts. To use a post in an event, press “Save to Othello”.", onclick: ask("saved-add") }, h("span", { "aria-hidden": "true" }, "+"), "Save this page"),
+      h("div", { class: "said", role: "status" }));
+  }
+  window.addEventListener("message", ev => {        // Othello's answer, and nobody else's
+    if (ev.source !== window.parent || !ev.data || ev.data.othello !== "saved-said") return;
+    const said = document.querySelector(".saved-side .said");
+    if (said) { said.textContent = String(ev.data.text || "").slice(0, 300); said.classList.toggle("bad", !!ev.data.bad); }
+  });
 
   async function draw() {
     if (!el) build();

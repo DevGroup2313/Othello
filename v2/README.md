@@ -105,6 +105,29 @@ in the host's record, with who made it.
 the version the app builds use, but not opened on a Mac or Windows computer. On Windows, pywebview opens it from the
 calling thread, and I am not certain that works there. Typing or pasting the path always works.
 
+## Draft with AI
+
+Every box in which a person writes words of their own has a "Draft with AI" button: an outlet's notes, an article's claim and
+a headline's corrected English in Stage 1, search words, a post's note and a new event's title in Stage 2, and the thoughts, fact sheet and story in Stage 3. The
+draft appears in the box as the model writes it. Nothing is saved until the person saves it, and it can be changed first. The
+button uses the text model chosen in Settings. The record keeps every draft with the model's name, its version, the whole prompt
+and the text (`v2/common/drafting.py`). A model that does not answer says why, beside the button.
+
+Facts have no such button, because a model would invent them: a post's own words, names, dates, addresses, figures and a
+headline typed by hand. An article's text is never given to the model for a draft.
+
+## Saved posts, the small window
+
+The sidebar in the Clavis tab and in Social Sources has **Saved posts** and **Save this page**. The first opens a small window
+over the page, which stays as it is. It is carried by its top, sized by its edges, folded and closed as Clavis's sticky notes are,
+because both use the same code (`src/floating.js` in Clavis Othello) and the same look. "Save this page" keeps the open page's
+title, source, platform, date and address with one press; results in Clavis have a "Save post" key that does the same. A link in
+the list opens in the Clavis tab. The posts saved in Stage 2 are listed too, and only Stage 2 changes them.
+
+The source and date are asked for after saving, and are said to be unknown when nobody gives them. The date is the one the page
+gives for itself, which may be the day it was first made. The article's text is not kept. The window is a view of its own
+(`v2/saved.py`), so nothing is put into a news site's or a platform's page. Saving and removing are recorded.
+
 ## Stage 1: news outlets
 
 The page shows the four steps in a bar above its tabs: Collect headlines, Find events, Research, and Send to Stage 2.
@@ -119,6 +142,9 @@ matches it to the address it was given, so the outlet's flag is still recorded f
 
 1. **Collect headlines.** Collect headlines from news sites and from GDELT searches. Give a site's address or its feed's;
    Othello finds the feed and shows which one it reads (see "How a site's feed is found" below).
+   While it runs, a panel shows the source being read ("BBC News RSS, 4 of 10"), a bar for the whole run, and the headlines
+   collected, duplicates skipped and errors so far. At the end it gives a summary and names any source that failed. The rest
+   of Othello can be used meanwhile.
 2. **Find events.** Headlines from two or more outlets are grouped when their wording is
    similar and they appeared within 72 hours of each other (both can be changed in Settings). The grouping can be wrong, so each article has a
    "Remove from this event" button.
@@ -256,6 +282,7 @@ Opening an event shows its workspace, with five steps above:
    point marked independent for that reason. You can change any label. Every work behind a source has its
    link, so each article, post and video can be opened from the workspace. You can add a reporter's name or a date.
 3. **Choose what to write, and write it.** First choose a full story draft, a fact sheet, or both.
+   Whatever a model writes appears in the box as it is written. If it cannot write, the reason stands beside the button.
    * **Fact sheet:** a model writes it, from your chosen sources only, following your thoughts. Whoever writes picks
      the model in this step, from the models already set up: every model Settings names for a text task, the
      built-in models downloaded on this computer, and model files an admin added. Left alone, it is the model Settings

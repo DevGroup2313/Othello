@@ -94,6 +94,10 @@ class WebTab:
             return                               # never opened: nothing to hide
         self._run(lambda v: v.place(self.place_))
 
+    def front(self) -> None:
+        if self.view is not None:
+            self._run(lambda v: v.front())
+
     def navigate(self, url: str) -> None:
         if not web_address(url):
             raise ValueError("only web pages can be opened")
@@ -241,6 +245,9 @@ class QtView:
         if p["visible"]:
             self.v.raise_()
 
+    def front(self) -> None:
+        self.v.raise_()
+
     def load(self, url: str) -> None:
         self.v.load(self.QUrl(url))
 
@@ -371,6 +378,9 @@ class EdgeView:
             self.v.BringToFront()
         if self.tab.rests and changed and self.v.CoreWebView2 is not None:
             self._rest(not p["visible"])
+
+    def front(self) -> None:
+        self.v.BringToFront()
 
     def _rest(self, rest: bool) -> None:
         core = self.v.CoreWebView2
@@ -512,6 +522,9 @@ class MacView:
         if self.tab.rests and bool(self.v.isHidden()) == p["visible"]:
             self.v.setAllMediaPlaybackSuspended_completionHandler_(not p["visible"], None)      # macOS 12 and later
         self.v.setHidden_(not p["visible"])
+
+    def front(self) -> None:                          # adding a view that is there already moves it above the others
+        self.host.addSubview_positioned_relativeTo_(self.v, self.AppKit.NSWindowAbove, None)
 
     def load(self, url: str) -> None:
         u = self.Foundation.NSURL.URLWithString_(url)
