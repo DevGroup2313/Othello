@@ -46,7 +46,8 @@ language and translation of headlines need macOS 14 or later, by their libraries
 * Stage 2: X, TikTok and YouTube open under Social Sources; Instagram, Facebook and Reddit open in a research window from an event. You can sign in there with your own account and look at posts yourself. Othello does not scrape or collect posts on its own.
 * Stage 3: choose an event, note your thoughts, then follow the five steps at the top of the page.
 
-**Not yet tried on a real computer.** The API services were not tried with a real key: writing was tested with a stand-in model. GitHub's Windows and Mac machines opened the Clavis tab and a link in it, opened a
+**Not yet tried on a real computer.** The API services were not tried with a real key: writing was tested with a stand-in model. The headline folders were used in Othello's window on Linux only. The Saved posts window was opened on
+GitHub's Windows and Mac machines, but moved and resized with a mouse on Linux only. GitHub's Windows and Mac machines opened the Clavis tab and a link in it, opened a
 YouTube page under Stage 2, and ended the plugin while Othello went on. X and TikTok were opened on Linux only. The translator's model was tried on Linux only. Signing in to the social media platforms was not tried.
 A platform may refuse it, and "Sign in with Google" is the likeliest to be refused. On macOS before 14 a sign-in lasts only while Othello is open. "Choose a file…" in Settings was not opened on a Mac or Windows
 computer; typing or pasting the file's path always works. A machine translation can be wrong: read the original where it matters.
