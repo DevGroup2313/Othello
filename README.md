@@ -37,13 +37,16 @@ The Pipeline page shows every stage, its mode, what is waiting for a person, and
 
 ## Download the app (Mac and Windows)
 
-The apps are built on GitHub from this repository and published on its [Releases page](https://github.com/DevGroup2313/othello/releases). Download the file for your computer:
+The apps are built on GitHub from this repository and published on its [Releases page](https://github.com/DevGroup2313/Othello/releases).
+The newest build is [Othello v2 2.0.0-test.5](https://github.com/DevGroup2313/Othello/releases/tag/v2.0.0-test.5); from the next build on,
+each new one is also marked as the latest release, at [releases/latest](https://github.com/DevGroup2313/Othello/releases/latest).
+Download the file for your computer:
 
 | Your computer | File |
 |---|---|
-| Mac with an Apple chip (M1 or later) | `Othello-…-mac-apple-chip.dmg` |
-| Mac with an Intel chip | `Othello-…-mac-intel.dmg` |
-| Windows 10 or 11, 64-bit | `Othello-Setup-….exe` (installer) or `Othello-…-windows-portable.zip` |
+| Mac with an Apple chip (M1 or later) | `Othello-v2-…-mac-apple-chip.dmg` |
+| Mac with an Intel chip | `Othello-v2-…-mac-intel.dmg` |
+| Windows 10 or 11, 64-bit | `Othello-v2-Setup-….exe` (installer) or `Othello-v2-…-windows-portable.zip` |
 
 On a Mac, choose Apple menu, About This Mac: "Chip: Apple M…" means an Apple chip, "Processor: Intel" an Intel one. The Mac apps need macOS 13.3 or later, because the built-in engine needs it.
 

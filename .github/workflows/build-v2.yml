@@ -1,7 +1,8 @@
 # Builds the Othello v2 apps, with Clavis built in, on GitHub's machines: a Mac with an Apple chip, an Intel Mac and
 # Windows. Each build runs the app's own self-test (its pages, both stages started in their own processes, the
 # built-in Clavis, and the engine answering with a tiny model; on Windows also the installed copy).
-# Then the downloads are published as a pre-release (a test build, as Othello v1's are), once per name in
+# Then the downloads are published as the latest release (still named a test build; until 28 December 2026 they were pre-releases,
+# which GitHub never shows as the latest, so the owner could not find them), once per name in
 # v2/__init__.py. Changes to .md files alone start no build.
 
 name: Build the Othello v2 apps
@@ -127,4 +128,4 @@ jobs:
           rm downloads/SHA256SUMS-v2-*.txt
           ls -la downloads
           gh release create "$tag" downloads/* --target "$GITHUB_SHA" --title "Othello v2 ${label} (test build)" \
-            --notes-file packaging/RELEASE_NOTES-v2.md --prerelease
+            --notes-file packaging/RELEASE_NOTES-v2.md --latest
